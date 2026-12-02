@@ -157,7 +157,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
-__version__ = "2.9.48"
+__version__ = "2.9.53"
 APP_NAME = "国标麻将算番器"                 # 中文名（界面显示，保持不变）
 APP_NAME_EN = "Mahjong_Calculator"        # ★ v2.7.3 英文名：文件名 / exe / 打包目录统一用它
 SETTINGS_FILE = "mahjong_settings.json"
@@ -495,7 +495,12 @@ except Exception as _exc:       # noqa: BLE001
                           "wall_cd_minutes", "wall_cd_state",
                           "wall_cd_remain_ms", "wall_cd_saved_at",
                           # ★ v2.9.45 新增：倒计时字号 = 标题字号 × 本值（1.0=等大）
-                          "wall_cd_font_scale")
+                          "wall_cd_font_scale",
+                          # ★ v2.9.49 新增：网页版四区块（模式/开关/风圈/风位）配色。
+                          #   注意它跟 wall_palette **不是一回事**：wall_palette 是看板
+                          #   牌色（同色相深浅分档表达名次），这个是网页上四个功能区块的
+                          #   底色（要四个不同色相才分得开），两套口径互不通用。
+                          "web_block_palette")
 
     def wall_default_config_() -> dict:     # type: ignore[misc]
         """兜底：看板模块导入不了时，设置项也要有默认值可存"""
@@ -508,7 +513,9 @@ except Exception as _exc:       # noqa: BLE001
                 "wall_score_mode": "rank", "wall_highlight_first": True,
                 "wall_cd_minutes": 0, "wall_cd_state": "idle",
                 "wall_cd_remain_ms": 0, "wall_cd_saved_at": 0,
-                "wall_cd_font_scale": 1.0}
+                "wall_cd_font_scale": 1.0,
+                # 空串 = 用 mahjong_web_blocks.DEFAULT_BLOCK_PALETTE（默认值只在一处定义）
+                "web_block_palette": ""}
 
     def wall_normalize_config_(cfg) -> dict:    # type: ignore[misc]
         out = wall_default_config_()
@@ -1470,6 +1477,25 @@ class SettingsDialog(QDialog):
                 ("地址与用法…", self.win.act_api_info))):
             grid.addWidget(self._bind_button(text, act), i // 2, i % 2)
         lay.addLayout(grid)
+        # ★ v2.9.49：网页上四个功能区块（模式按钮 / 开关选项 / 风圈 / 风位）的底色。
+        #   用户原话：「四个板块采用不同的背景色，默认马卡龙的配置，也可以在
+        #   服务器端的设置统一修改其他配色方案。」
+        rowb = QHBoxLayout()
+        rowb.addWidget(QLabel("四区块配色："))
+        self.cmb_block = QComboBox()
+        self.cmb_block.setToolTip(
+            "网页版上四个功能区块的底色（模式按钮 / 开关选项 / 风圈 / 风位）。\n"
+            "· 默认「马卡龙」：浅粉、浅绿、浅黄、浅紫 四色相；\n"
+            "· 深色系（深海 / 暗夜）会自动把按钮文字改成白色、小方框改成半透明白；\n"
+            "· 改完立刻生效：电脑上不用按保存，手机上刷新页面即可看到。\n"
+            "注意这跟「大屏看板」的配色是两套 —— 那个管的是牌色，这个管的是网页区块底色。")
+        rowb.addWidget(self.cmb_block)
+        rowb.addStretch(1)
+        lay.addLayout(rowb)
+        self.lbl_block = self._note("")
+        lay.addWidget(self.lbl_block)
+        self._fill_block_options()
+        self.cmb_block.currentIndexChanged.connect(self._on_block_changed)
         lay.addWidget(self._note(
             "★ 这里开的是**给浏览器看的网页版**；其它程序要算番请直接用 <code>mahjong_core</code>"
             "（import 或命令行调用本程序，<b>不需要 HTTP / 端口 / 先启动谁</b>）。"))
@@ -1478,6 +1504,79 @@ class SettingsDialog(QDialog):
         self.win.act_api_lan.toggled.connect(lambda _c=False: self.refresh_web_state())
         self.refresh_web_state()
         return page
+
+    def _fill_block_options(self) -> None:
+        """把 12 套区块色卡填进下拉（★ v2.9.49）
+
+        每项文字前面加四个小方块，直接预览这套的四个色 —— 光看名字（「海盐」
+        「极光」）谁也不知道长什么样，能一眼看到色再选才合理。
+        """
+        try:
+            # ★ v2.9.49 修订：原来只取了 palette_note()（说明文字），下拉里
+            #   根本没有套名（「马卡龙」「莫兰迪」），用户在一串「■■■■ 低饱和灰调…」
+            #   里根本认不出哪套是哪套。改成取 BLOCK_PALETTES 的元组第 0 位拿套名。
+            from mahjong_web_blocks import (BLOCK_PALETTE_IDS, BLOCK_PALETTES,
+                                            DEFAULT_BLOCK_PALETTE,
+                                            block_colors, palette_note)
+        except Exception:            # noqa: BLE001  模块缺失时下拉只留「默认」
+            self.cmb_block.clear()
+            self.cmb_block.addItem("马卡龙（内置默认）", "")
+            self.cmb_block.setEnabled(False)
+            self.lbl_block.setText("（配色模块 mahjong_web_blocks.py 没找到，只能用内置默认）")
+            return
+        cur = str((self.win.wall_cfg or {}).get("web_block_palette") or "")
+        self.cmb_block.blockSignals(True)
+        self.cmb_block.clear()
+        for pid in BLOCK_PALETTE_IDS:
+            cols = block_colors(pid)
+            mark = "■" * 4          # 用一个方块占位，真彩色在 hint 里说明
+            name = (BLOCK_PALETTES.get(pid) or ("",))[0] or pid
+            label = "%s %s%s — %s" % (
+                mark, name,
+                "（默认）" if pid == DEFAULT_BLOCK_PALETTE else "",
+                palette_note(pid))
+            self.cmb_block.addItem(label, pid)
+            # 用四色富文本做 tooltip，选之前能看清具体色值
+            self.cmb_block.setItemData(
+                self.cmb_block.count() - 1,
+                "四色：%s" % " ".join(cols),
+                Qt.ItemDataRole.ToolTipRole)   # ★ PySide6 没有 Qt.ToolTipRole，只有 Qt.ItemDataRole.ToolTipRole
+        idx = self.cmb_block.findData(cur)
+        if idx < 0:
+            idx = self.cmb_block.findData("")
+        if idx < 0:
+            idx = 0
+        self.cmb_block.setCurrentIndex(idx)
+        self.cmb_block.blockSignals(False)
+        self._refresh_block_hint()
+
+    def _refresh_block_hint(self) -> None:
+        """把「当前用哪套 + 四个色值 + 深浅」说成人话（★ v2.9.49）"""
+        try:
+            from mahjong_web_blocks import block_colors, is_dark, palette_note
+        except Exception:            # noqa: BLE001
+            return
+        pid = self.cmb_block.currentData() or ""
+        cols = block_colors(pid)
+        dark = sum(1 for c in cols if is_dark(c))
+        self.lbl_block.setText(
+            "当前：<b>%s</b>；四色 %s；%s"
+            % (palette_note(pid), " / ".join(cols),
+               "四块都是深底，文字自动转白" if dark == 4 else
+               ("四块都是浅底，文字保持深色" if dark == 0 else
+                "其中 %d 块深底、文字自动转白" % dark)))
+
+    def _on_block_changed(self, _idx: int = 0) -> None:
+        """选了新配色 → 立刻写盘 + 塞给正在跑的服务（★ v2.9.49）
+
+        走 `_wall_cfg_changed` 而不是自己写盘：那条路径已经做了
+        「normalize + 更新 api_server.wall_cfg + 自动保存」三件事，重写一遍必漏。
+        """
+        pid = self.cmb_block.currentData() or ""
+        cfg = dict(self.win.wall_cfg or {})
+        cfg["web_block_palette"] = pid
+        self.win._wall_cfg_changed(cfg)
+        self._refresh_block_hint()
 
     def refresh_web_state(self) -> None:
         """把当前 Web 版状态说成人话（勾选/停止后立刻更新）"""

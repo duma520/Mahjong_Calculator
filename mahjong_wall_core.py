@@ -58,6 +58,11 @@ SETTING_KEYS = (
     # 倒计时（⏱ ★ v2.9.37 新增；v2.9.45 加字号倍数）
     "wall_cd_minutes", "wall_cd_state", "wall_cd_remain_ms", "wall_cd_saved_at",
     "wall_cd_font_scale",
+    # 网页配色（★ v2.9.49）：手机/平板网页版四组按钮的区块底色。
+    # 和上面 wall_palette 是两套东西 —— 那个是大屏看板的牌色（同色相渐层，
+    # 用来看名次），这里是网页的区块色（四个不同色相，用来区分四组按钮）。
+    # 色表在 mahjong_web_blocks.py，键值是这个模块里的色卡 id（如 "macaron"）。
+    "web_block_palette",
 )
 
 # ---------------------------------------------------------------- 倒计时（★ v2.9.37）
@@ -262,6 +267,11 @@ def default_config() -> Dict:
         "wall_cd_remain_ms": 0,    # 剩余毫秒（paused/done 时是定格值）
         "wall_cd_saved_at": 0,     # 保存时刻（epoch 秒）；running 时用它扣掉真实流逝
         "wall_cd_font_scale": CD_FONT_SCALE_DEFAULT,  # 字号 = 标题字号 × 本值（1.0=等大）
+        # ---- 网页配色（★ v2.9.49）----
+        # 空串 = 用 mahjong_web_blocks.DEFAULT_BLOCK_PALETTE（马卡龙）。
+        # 这里不写死 "macaron"，是为了让「默认值」只有一处定义 —— 色卡模块
+        # 以后换默认配色，这边自动跟着变，不会留下两处不一致。
+        "web_block_palette": "",
     }
 
 
@@ -375,6 +385,15 @@ def normalize_config(cfg: Optional[Dict]) -> Dict:
                                             min(CD_FONT_SCALE_MAX, f))
         except Exception:   # noqa: BLE001
             out["wall_cd_font_scale"] = CD_FONT_SCALE_DEFAULT
+    # 网页区块配色（★ v2.9.49）：只认色卡表里真实存在的 id，其余一律回空串
+    # （空串的语义是「用默认马卡龙」）。不在这里 import mahjong_web_blocks，
+    # 避免「core ← 色卡 → core」的循环导入；校验交给真正用到它的那一端
+    # （网页端 build_payload 与设置页下拉都会走 block_theme 的兜底）。
+    wp = cfg.get("web_block_palette")
+    if wp is None:
+        out["web_block_palette"] = ""
+    else:
+        out["web_block_palette"] = str(wp).strip()[:40]
     return out
 
 

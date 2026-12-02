@@ -20,10 +20,12 @@
 所有改动**实时回调**给宿主并立刻落盘（与主程序「设置实时自动保存」一致），
 没有「保存」按钮，也不该有 —— 用户点关闭时不该还要问「要不要保存」。
 """
+import os
+import sys
 import time
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog,
                                QComboBox, QDialog, QGroupBox, QHBoxLayout,
@@ -31,6 +33,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog,
                                QListWidgetItem, QMessageBox, QPushButton,
                                QRadioButton, QSlider, QSpinBox, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+
+from mahjong_sound import find_sound_file, last_result as sound_last, \
+    play_end_sound as sound_play_end, \
+    play_end_sound_async as sound_play_async   # ★ v2.9.51 归零提示音
 
 from mahjong_wall_core import (
     BG,
@@ -666,8 +672,31 @@ class WallConfigDialog(QDialog):
         g2.addWidget(btn_refresh)
         lay.addWidget(box2)
 
-        tip = QLabel("提示音是程序目录下的 timer_end.mp3。找不到这个文件就不响，"
-                     "不影响倒计时本身（也不会弹报错框）。")
+        # ---- 提示音（★ v2.9.51：归零音原来根本不响，见 mahjong_sound.py 头部说明）
+        box_snd = QGroupBox("归零提示音")
+        gs = QVBoxLayout(box_snd)
+        gs.setSpacing(6)
+        self.lbl_snd = QLabel("")
+        self.lbl_snd.setWordWrap(True)
+        gs.addWidget(self.lbl_snd)
+        row_snd = QHBoxLayout()
+        btn_snd = QPushButton("🔊 试听一次")
+        btn_snd.setToolTip("立刻按归零时的同一条路径播一遍，用来确认真能出声")
+        btn_snd.clicked.connect(self._test_sound)
+        row_snd.addWidget(btn_snd)
+        btn_snd_where = QPushButton("打开所在文件夹")
+        btn_snd_where.setToolTip("在资源管理器里定位提示音文件")
+        btn_snd_where.clicked.connect(self._open_sound_dir)
+        row_snd.addWidget(btn_snd_where)
+        row_snd.addStretch(1)
+        gs.addLayout(row_snd)
+        lay.addWidget(box_snd)
+
+        tip = QLabel("提示音是程序目录下的 <b>timer_end.mp3</b>（也认 timer_end.wav）。"
+                     "mp3 走 <b>Windows 自带的 MCI 解码器</b>（不依赖 Qt 插件，"
+                     "编译成 exe 之后照样能响），wav 走更轻的 QSoundEffect；"
+                     "一条不行会自动换下一条。真播不出来会在这里如实说明原因，"
+                     "不再像旧版那样悄悄不响。")
         tip.setStyleSheet("color:#666;")
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -675,6 +704,7 @@ class WallConfigDialog(QDialog):
         lay.addLayout(self._page_reset_row("countdown"))
         self._refresh_cd_label()
         self._refresh_cd_fs_label()   # ★ v2.9.45 字号标签同步显示
+        self._refresh_snd_label()     # ★ v2.9.51 提示音状态
         return page
 
     def _on_cd_fs_changed(self, val: int) -> None:
@@ -696,6 +726,70 @@ class WallConfigDialog(QDialog):
         else:
             tail = "（比标题大）"
         self.lbl_cd_fs.setText("当前：%.2f 倍%s" % (v, tail))
+
+    # ---- 提示音（★ v2.9.51）
+    def _refresh_snd_label(self) -> None:
+        """如实说明：文件在不在、上次试听走的哪个引擎、失败了是什么原因"""
+        p = find_sound_file()
+        if not p:
+            self.lbl_snd.setText(
+                "状态：<b>程序目录里没有 timer_end.mp3 / .wav</b> —— "
+                "归零时不会有声音。放一个进去就有了，不影响倒计时本身。")
+            self.lbl_snd.setStyleSheet("color:#a35200;")
+            return
+        r = sound_last
+        if r.get("ok"):
+            self.lbl_snd.setText(
+                "文件：%s（%.0f KB）<br>上次试听：<b>成功</b>，引擎 %s"
+                % (os.path.basename(p), os.path.getsize(p) / 1024.0,
+                   r.get("engine") or "?"))
+            self.lbl_snd.setStyleSheet("color:#1a7f37;")
+        elif r.get("error"):
+            self.lbl_snd.setText(
+                "文件：%s<br>上次试听：<span style='color:#c00'><b>失败</b></span> —— %s"
+                % (os.path.basename(p), r["error"]))
+            self.lbl_snd.setStyleSheet("color:#333;")
+        else:
+            self.lbl_snd.setText(
+                "文件：%s（%.0f KB）<br>还没试听过，点「试听一次」确认能出声。"
+                % (os.path.basename(p), os.path.getsize(p) / 1024.0))
+            self.lbl_snd.setStyleSheet("color:#333;")
+
+    def _test_sound(self) -> None:
+        """走和归零**完全同一条**路径播一次，播完把结果写进标签
+
+        ★ v2.9.52：用异步版。MCI 首次要 265~500ms（系统加载 mp3 解码器），
+          同步跑会让设置窗口僵住半秒 —— 用户点一下以为程序卡死了。
+          异步发出后，900ms 再回读结果刷新标签（那时线程早已落地）。
+        """
+        keep = getattr(self, "_snd_keep", None)
+        if keep is None:
+            keep = self._snd_keep = []
+        self.lbl_snd.setText("正在试听…")
+        self.lbl_snd.setStyleSheet("color:#666;")
+        try:
+            sound_play_async(keep=keep)
+        except Exception as exc:        # noqa: BLE001
+            self.lbl_snd.setText("试听出错：%s" % exc)
+            self.lbl_snd.setStyleSheet("color:#c00;")
+            return
+        QTimer.singleShot(900, self._refresh_snd_label)
+
+    def _open_sound_dir(self) -> None:
+        """在资源管理器里定位提示音；没有文件就开程序目录"""
+        p = find_sound_file()
+        target = os.path.dirname(p) if p else os.path.dirname(
+            os.path.abspath(__file__))
+        try:
+            import subprocess
+            if p and sys.platform.startswith("win"):
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+            elif sys.platform.startswith("win"):
+                subprocess.Popen(["explorer", os.path.normpath(target)])
+            else:
+                QMessageBox.information(self, "文件位置", target)
+        except Exception as exc:        # noqa: BLE001
+            QMessageBox.warning(self, "打不开", str(exc))
 
     def _refresh_cd_label(self) -> None:
         """把当前倒计时状态翻成中文显示（只读）"""

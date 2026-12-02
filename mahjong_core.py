@@ -46,7 +46,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 #   偏偏不报自己是哪个版本 —— 用户拿 exe 来问「我这是不是最新的」，答不上来。
 #   这个常量只描述「引擎这一层的版本」，与主程序 __version__ 保持一致；
 #   主程序那边有 __version__，引擎这边没有，所以单独立一个。
-APP_VERSION = "2.9.48"
+APP_VERSION = "2.9.53"
 
 # ---------------------------------------------------------------- 牌编码
 

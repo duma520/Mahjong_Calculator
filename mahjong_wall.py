@@ -49,6 +49,7 @@
     为了调用方一行都不用改，本文件把 core 里的公共符号**全部原样 re-export**，
     所以 `from mahjong_wall import default_config, SETTING_KEYS, ...` 依然有效。
 """
+import threading
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -63,6 +64,15 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 # ---- 底层逻辑全部从 core 进来，并在本模块原样可见（re-export）----
 # ★ 这里的名字必须与 core 里的定义一一对应：漏一个，本文件的类在运行时就会
 #   NameError（2026-11-24 踩过一次同类坑：mahjong_wall.py 漏导入 QPixmap）。
+# ★ v2.9.51：提示音播放单独成模块（QSoundEffect 解不了 mp3 那个坑的修法）
+from mahjong_sound import (
+    find_sound_file as sound_find_file,
+    last_result as sound_last,
+    play_end_sound as sound_play_end,
+    play_end_sound_async as sound_play_async,
+    warmup as sound_warmup,
+)
+
 from mahjong_wall_core import (  # noqa: F401
     BG,
     CD_COLOR_RUN,
@@ -826,6 +836,13 @@ class WallBoardDialog(QDialog):
         #   等于每拍在上一次剩余上再减一次总耗时 —— 2 小时的表 1 分钟就归零。
         #   现在基准只在内存里，cfg 里的值退化为「落盘快照」，不再参与计算。
         self._cd_base_ms = 0
+        # ★ v2.9.52：预热 MCI 解码器。实测第一次 open 要 265~500ms
+        #   （系统加载 mp3 解码器），之后只要 90~100ms。把这笔钱提前付掉，
+        #   归零那一声才不会又慢又卡。丢线程做，开窗不能被它拖慢。
+        try:
+            threading.Thread(target=sound_warmup, daemon=True).start()
+        except Exception:               # noqa: BLE001
+            pass
 
     def _cd_remaining_now(self) -> int:
         """按内存里的锚点算「此刻还剩多少毫秒」（不读设置，不查库）"""
@@ -934,63 +951,71 @@ class WallBoardDialog(QDialog):
         self.cd_state_save()
 
     def _cd_play_end(self) -> None:
-        """归零提示音（只响一次；文件缺失/解码失败一律静默降级，绝不弹错）"""
+        """归零提示音（只响一次）
+
+        ★ v2.9.51 修：原来这里用 QSoundEffect 播 mp3，Qt6 的 QSoundEffect
+          只支持未压缩 PCM WAV，mp3 一律 Error；而旧代码只判 `snd is not None`，
+          于是 play() 空打一枪就 return，下面 winsound 兜底永远走不到
+          （winsound 本身也只支持 wav）—— 结果是「归零了但没声音」，
+          且不报错、不提示，典型的静默失败。
+          现在把选引擎的活交给 mahjong_sound.play_end_sound()：
+          mp3 走 QMediaPlayer，wav 走 QSoundEffect，两条都挂了再退 MCI。
+        """
         if self._cd_last_played:
             return
         self._cd_last_played = True
+        keep = getattr(self, "_cd_media_keep", None)
+        if keep is None:
+            keep = self._cd_media_keep = []      # 持有 QMediaPlayer，防被 GC 掐断声音
+        # 结果记在实例属性上，**不写进 cfg** —— normalize_config() 从
+        # default_config() 起只挑白名单键，私有键会被丢掉，写了也是白写。
+        # 设置页通过 cd_sound_status() 读这两个属性来如实告诉用户结果。
+        self._cd_sound_ok = False
+        self._cd_sound_engine = ""
+        self._cd_sound_error = ""
+        self._cd_sound_started = False
         try:
-            from PySide6.QtWidgets import QApplication
-            snd = getattr(QApplication.instance(), "_mahjong_cd_sound", None)
-            if snd is None:
-                snd = self._make_cd_sound()
-                try:
-                    QApplication.instance()._mahjong_cd_sound = snd
-                except Exception:       # noqa: BLE001
-                    pass
-            if snd is not None:
-                snd.play()
-                return
-        except Exception:       # noqa: BLE001 —— 放音失败不能影响看板
-            pass
-        # 兜底：winsound 同步阻塞 ~1 秒，放到线程里播，不卡画面
-        try:
-            import threading
-            import winsound
-            p = self._cd_sound_path()
-            if p:
-                threading.Thread(target=winsound.PlaySound,
-                                 args=(p, winsound.SND_FILENAME),
-                                 daemon=True).start()
-        except Exception:       # noqa: BLE001
-            pass
+            # ★ v2.9.52：这里必须用**异步**版。实测 MCI 首次要 500ms、之后 100ms，
+            #   而本函数是在 250ms 节拍 _cd_tick() 里同步调的 —— 同步跑等于让
+            #   整个界面卡住半秒，用户会看到「归零了但画面僵住」。
+            #   异步版把 win32 播放丢到 daemon 线程，UI 线程 0ms 返回。
+            #   （Qt 引擎有线程亲和性，异步版内部会对它回落到同步，见模块注释。）
+            self._cd_sound_ok = bool(sound_play_async(
+                path=self._cd_sound_path(), parent=self, keep=keep))
+        except Exception as exc:        # noqa: BLE001 —— 放音失败绝不能影响看板
+            self._cd_sound_error = "调用播放失败：%s" % exc
+            return
+        # ★ v2.9.52：不能在这里读 sound_last —— 异步播放的线程还没跑完，
+        #   engine/error 此刻必定是空的，设置页就会显示「引擎 ?」。
+        #   引擎名和失败原因统一由 cd_sound_status() **当场**去读模块级 last_result，
+        #   那时线程早已落地，读到的是真结果。
+        self._cd_sound_started = True
 
     @staticmethod
     def _cd_sound_path() -> Optional[str]:
-        """提示音路径：程序目录旁的 timer_end.mp3；找不到就算了（不是错误）"""
-        try:
-            base = os.path.dirname(os.path.abspath(__file__))
-        except Exception:       # noqa: BLE001
-            return None
-        for name in ("timer_end.mp3", "timer_end.wav"):
-            p = os.path.join(base, name)
-            if os.path.exists(p):
-                return p
-        return None
+        """提示音路径：程序目录旁的 timer_end.mp3 / .wav；找不到就算了（不是错误）"""
+        return sound_find_file()
 
-    def _make_cd_sound(self):
-        """建一个 QSoundEffect（只建一次，重复建会每次重新解码文件）"""
-        p = self._cd_sound_path()
-        if not p:
-            return None
-        try:
-            from PySide6.QtCore import QUrl
-            from PySide6.QtMultimedia import QSoundEffect
-            eff = QSoundEffect(self)
-            eff.setSource(QUrl.fromLocalFile(p))
-            eff.setVolume(1.0)
-            return eff
-        except Exception:       # noqa: BLE001
-            return None
+    def cd_sound_status(self) -> str:
+        """给设置页用的一句人话：上次归零音到底响没响、走的哪个引擎
+
+        ★ v2.9.52：结果**当场读模块级 last_result**，不读启动那一刻的实例属性。
+          原因是播放已改成异步（MCI 首次要 500ms，同步会卡住看板半秒），
+          启动瞬间线程还没落地，那时读到的 engine 一定是空的。
+        """
+        r = sound_last or {}
+        err = str(r.get("error") or "")
+        had_err = "先试失败" in err
+        if r.get("ok"):
+            txt = "上次归零：<b>已播放</b>（引擎 %s）" % (r.get("engine") or "?")
+            if had_err:
+                txt += "；%s" % err        # 前面有引擎失败过，一并如实说出来
+            return txt
+        if err:
+            return "上次归零：<b>没响</b> —— %s" % err
+        if getattr(self, "_cd_sound_started", False):
+            return "上次归零：<b>已发出播放</b>，结果还没回来"
+        return "上次归零：还没到过归零点"
 
     # ---- 三个按钮 + 时长下拉
     def _cd_minutes_changed(self, _i: int = -1) -> None:
@@ -1327,6 +1352,13 @@ class WallBoardDialog(QDialog):
             pass
         try:
             self._cd_timer.stop()
+        except Exception:       # noqa: BLE001
+            pass
+        # ★ v2.9.52：关窗时把 MCI 句柄关掉。MCI 句柄是进程级的，
+        #   不关就一直占着音频设备（下次 open 同别名会失败，别人的播放器也可能被抢）。
+        try:
+            from mahjong_sound import close_all as _sound_close_all
+            _sound_close_all()
         except Exception:       # noqa: BLE001
             pass
         super().closeEvent(event)

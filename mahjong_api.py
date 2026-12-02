@@ -479,7 +479,11 @@ ANON_GROUPS = {
                "/audio/*",
                # ★ v2.9.35：大屏看板网页版 —— 电视盒子没地方输口令，
                #   跟着「Web 客户端」一起免口令最合理（关掉 web 组就一起要口令）
-               "/wall", "/api/wall"),
+               "/wall", "/api/wall",
+               # ★ v2.9.49：网页四区块配色 —— 手机打开页面就要先拿到配色，
+               #   若需口令会先闪一版默认色（甚至拿不到）；它只吐四个色值，
+               #   不泄漏任何别的设置，跟 web 组一起免口令是安全的。
+               "/api/client_cfg"),
     "debug": ("/debug",),
     "info":  ("/api/health", "/api/version", "/api/tiles",
                "/api/fan_table", "/api/help",
@@ -703,6 +707,77 @@ header select{background:#fff}
 main{padding:10px 10px 120px;max-width:760px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;
  padding:8px 10px;margin:0 0 10px}
+
+/* ★ v2.9.49：四组按钮的区块底色（模式 / 开关 / 风圈 / 风位）
+   这四色由服务端「上墙设置 → 网页配色」决定，默认马卡龙；JS 启动时把
+   实际色值写进下面这四个变量，所以这里的默认值只是「还没拿到配置时的兜底」，
+   与 mahjong_web_blocks.BLOCK_PALETTES["macaron"] 保持一致。
+   ★ 注意：这是「区块色」，跟看板的 wall_palette（牌色，同色相渐层）不是一套东西。 */
+:root{--blk-mode:#EBBCD0;--blk-opts:#BCEBD0;--blk-rwind:#EBE2BC;--blk-swind:#D0BCEB}
+.blk{--_bg:transparent;--_fg:#333333;--_chip:#FFFFFF;--_btnfg:#333333;--_line:#00000000;
+ background:var(--_bg);color:var(--_fg);
+ border-radius:10px;padding:5px 8px;margin:0 0 6px}
+.blk.blk-mode{--_bg:var(--blk-mode)}
+.blk.blk-opts{--_bg:var(--blk-opts)}
+.blk.blk-rwind{--_bg:var(--blk-rwind)}
+.blk.blk-swind{--_bg:var(--blk-swind)}
+/* 深色区块：文字转白、小方框改半透明白（纯白会像贴了块膏药）
+   ★ v2.9.49 注意 --_btnfg 不能跟着 --_fg 走：小方框是「半透明白」，
+     框里的字若也用白就成了白字压白底（对比度 1.0，等于看不见）。
+     所以按钮文字固定深色，跟着「框」走而不是跟着「区块」走。 */
+.blk.dark{--_fg:#FFFFFF;--_chip:rgba(255,255,255,.72);--_btnfg:#2A2A2A}
+/* 区块内的普通按钮跟着区块走；.on（选中）与 .warn（重置）保持自己的语义色 */
+.blk button:not(.on):not(.warn){background:var(--_chip);color:var(--_btnfg)}
+.blk .mod button:not(.on):not(.warn){background:var(--_chip);color:var(--_btnfg)}
+/* 复选框 / 单选框的方框颜色跟随文字色（否则深底上黑框看不见） */
+.blk.dark input[type=checkbox],.blk.dark input[type=radio]{accent-color:#FFFFFF}
+/* ★ v2.9.50：四块改成「两行两列」的网格 —— 互不嵌套，谁也不把底色盖到别人身上。
+   v2.9.49 的做法是让开关组自带底色（.modrow>.inline-opts），那只是把「被包住」
+   这件事画得像四色，DOM 里粉块仍然裹着绿块。用户 m06603 要求真正的两行两列，
+   所以改由网格布局承载位置，内层不再需要任何补丁样式。
+   ★ 宽屏两列（≥560px），窄屏（手机竖屏 420px 这类）自动折成一列 —— 一列时每块
+     独占一整行，按钮不会被压扁，四块依然互不覆盖。
+   ★ 四块是 .blkgrid 的直接子项、同一层级，所以 .blk 不再需要 margin：
+     间距全交给 gap，避免「网格 gap + margin」叠成双倍空隙。 */
+.blkgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+ gap:6px 8px;align-items:start}
+.blkgrid>.blk{margin:0}
+/* ★ v2.9.53：这四块里的按键一律不换行（用户 m07910「这4个区域的按键不要自动换行」）。
+   分两层：
+   ① CSS 保证「绝不折行」——三个行容器 nowrap，按钮 flex:0 0 auto（只按内容宽排、
+      不被拉伸也不被压缩），再配 white-space:nowrap，字永远不会断成两行。
+   ② 列数交给 JS 实测（.blkgrid.onecol）：两列所需宽 = 第一行两块较大的 +
+      第二行两块较大的 + 列间距，放得下就两行两列，放不下整个网格退成四行一列
+      （用户 m07934 允许）。不用媒体查询写死 px 断点，是因为按钮宽度会随
+      「布局 / 按键」两档设置变化，固定断点在某些档位下必然判错。 */
+.blkgrid .btns,.blkgrid .mod,.blkgrid .modrow{flex-wrap:nowrap}
+.blkgrid .btns>button,
+.blkgrid .modrow>button,
+.blkgrid .modrow .mod>button{white-space:nowrap;flex:0 0 auto;min-width:0}
+/* 模式块不再拉伸模式按钮（拉伸会在「刚好够宽」时把按钮压到小于内容宽，
+   文字只能溢出或折行）。块本身仍铺满格子，只有按钮不铺满。 */
+.blkgrid .modrow .mod{flex:0 0 auto;min-width:0;margin-bottom:0}
+/* 兜底：块内放不下时横向滚动，绝不裁掉按钮、也绝不折行。平时不出滚动条。 */
+.blkgrid>.blk{overflow-x:auto;overflow-y:hidden}
+/* 一列时按钮左右留白收紧，给窄屏再多腾约 40px —— 用户说的「左右宽度自动适用」 */
+.blkgrid.onecol{grid-template-columns:minmax(0,1fr)}
+.blkgrid.onecol .btns>button,
+.blkgrid.onecol .modrow>button,
+.blkgrid.onecol .modrow .mod>button{padding-left:6px;padding-right:6px}
+/* ★ v2.9.53：一列且收到 6px 仍放不下（360px 手机：开关块要 305px、行容器只有 287px，
+   差 18px），再收紧一档到 3px 并把按钮间距从 6px 降到 4px。
+   —— 不写媒体查询断点，由 JS 量完再加 .tight：按钮宽度跟着「布局 / 按键」两档
+   设置变，写死 px 在某些档位下会判错（同一条理由见上）。 */
+.blkgrid.tight .btns>button,
+.blkgrid.tight .modrow>button,
+.blkgrid.tight .modrow .mod>button{padding-left:3px;padding-right:3px}
+.blkgrid.tight .btns,.blkgrid.tight .mod{gap:4px}
+/* ★ v2.9.53：收到 3px 还差一点点（360px 下开关块 310px vs 可用 303px，差 7px），
+   最后一档 2px + 间距 3px。仍由 JS 量完才加 —— 只在最窄的屏上出现。 */
+.blkgrid.tight2 .btns>button,
+.blkgrid.tight2 .modrow>button,
+.blkgrid.tight2 .modrow .mod>button{padding-left:2px;padding-right:2px}
+.blkgrid.tight2 .btns,.blkgrid.tight2 .mod{gap:3px}
 .card h2{font-size:13px;color:var(--grey);margin:0 0 6px;font-weight:600}
 .row{display:flex;align-items:center;gap:6px;min-height:46px;flex-wrap:wrap}
 .row .lb{width:44px;flex:none;color:var(--grey);font-size:13px}
@@ -878,17 +953,19 @@ body.v41-nobar main{padding-top:8px}
   /* ★ v2.9.43：保留 .line 让 4 组花色各成一块（2 行 2 列），
      块内 nowrap 保证 9 张牌排成一行、不折行 */
   #pool .line{display:flex;flex-wrap:nowrap;gap:var(--pgap);margin:0}
-  /* ② 模式行压成一行：容器不换行，模式块可压缩，按钮等分铺满整行 */
+  /* ② 模式行压成一行。
+     ★ v2.9.53：这里原来是「模式块 flex:1 1 0 等分铺满整行」，但等分会把按钮
+     压到小于内容宽，文字只能溢出或折行 —— 与「按键不换行」直接冲突，已废止。
+     现在按钮宽度只由内容决定（见 .blkgrid 那几条），横屏只保留更紧凑的左右留白。 */
   .modrow{flex-wrap:nowrap}
-  .modrow .mod{flex-wrap:nowrap;flex:1 1 0;min-width:0}
-  .modrow .mod button{flex:1 1 0;min-width:0;padding-left:4px;padding-right:4px}
-  /* 横屏高度紧张，「重置」也别再靠换行让位 —— 与模式块一起均分 */
+  .blkgrid .modrow .mod>button{padding-left:4px;padding-right:4px}
+  /* 横屏高度紧张，「重置」不参与任何压缩 */
   .modrow>button.warn{flex:none}
-  /* ★ v2.9.40：JS 把复选框（#opts）搬进 .modrow 后，它也要挤在同一行里 ——
-     不许换行、等分、字号略小一号，四项（自摸/和绝张/杠上开花/妙手回春）才塞得下。 */
-  .modrow>.inline-opts{flex-wrap:nowrap;flex:1 1 0;min-width:0;gap:4px}
-  .modrow>.inline-opts button{flex:1 1 0;min-width:0;font-size:13px;
-        padding-left:3px;padding-right:3px;white-space:nowrap}
+  /* ★ v2.9.50：原来这里给「被搬进模式行的 #opts」压行（.modrow>.inline-opts）。
+     四块改成同级网格后不再搬家，#opts 有自己的格子，这些补丁样式一并撤掉。
+     开关块内的按钮在横屏下仍要紧凑：由下面的 .blkgrid 单元格规则统一处理。 */
+  /* 横屏宽度充裕，四格仍两列；模式行的「重置」不参与等分 */
+  .blkgrid{gap:6px 10px}
   /* ★ v2.9.46：只剩「已选牌」标题是仅横屏隐藏 —— 用户明确要留它在竖屏当分区提示，
      而牌选择区说明/选项标题/复制栏/长提示都改成所有模式都不显示了（见下面 .hide-all）。 */
   .hide-land{display:none !important}
@@ -909,23 +986,32 @@ body.v41-nobar main{padding-top:8px}
   </div>
 
   <!-- ② 模式行（★ v2.9.5：「重置」在「立牌」左边，同一行；★ v2.9.4：读番/语音/布局/按键都搬走了） -->
-  <div class="card">
-    <div class="modrow">
-      <button class="warn" id="btn_reset" onclick="resetAll()">重置</button>
-      <div class="mod" id="modes"></div>
+  <!-- ★ v2.9.49：四组按钮各自一块底色（模式 / 开关 / 风圈 / 风位），
+       色值由服务端设置决定，默认马卡龙；这里只挂 blk 类，取色靠 CSS 变量 -->
+  <!-- ★ v2.9.50：四组按钮改成**同级网格的四格**（两行两列），谁也不包住谁。
+       v2.9.49 是「外层块包住内层块」：横屏把 #opts 搬进 .modrow、把 #row_swind 搬进
+       #row_rwind，于是粉色块整条裹住绿色块、黄色块整条裹住紫色块 —— 外层底色必然
+       盖到内层，四色看起来只有两种。用户 m06603 明确要求「前面的背景色不覆盖到后面，
+       相当于两行两列」。
+       现在四格是 .blkgrid 的直接子项：宽屏 2 列（粉绿一行 / 黄紫一行），
+       窄屏自动折成一列，四块永远互不重叠。 -->
+  <div class="card" id="c_btns">
+    <h2 class="hide-all">选项</h2>
+    <div class="blkgrid">
+      <div class="blk blk-mode" id="row_mode">
+        <div class="modrow">
+          <button class="warn" id="btn_reset" onclick="resetAll()">重置</button>
+          <div class="mod" id="modes"></div>
+        </div>
+      </div>
+      <div class="blk blk-opts" id="row_opts"><div class="btns" id="opts"></div></div>
+      <div class="blk blk-rwind" id="row_rwind"><div class="lb hide-all">风圈</div><div class="btns" id="rwind"></div></div>
+      <div class="blk blk-swind" id="row_swind"><div class="lb hide-all">风位</div><div class="btns" id="swind"></div></div>
     </div>
     <div class="btns" style="margin-top:8px">
       <button id="btn_debug" style="__SHOW_DEBUG__" onclick="window.open('/debug','_blank')">接口自测页</button>
       <button id="btn_token" style="__SHOW_TOKEN__" onclick="setToken()">换口令</button>
     </div>
-  </div>
-
-  <!-- ③ 选项区：固定四行（①复选框 ②圈风 ③风位 ④花牌），与桌面版一致 -->
-  <div class="card">
-    <h2 class="hide-all">选项</h2>
-    <div class="row" id="row_opts"><div class="btns" id="opts"></div></div>
-    <div class="row" id="row_rwind"><div class="lb hide-all">风圈</div><div class="btns" id="rwind"></div></div>
-    <div class="row" id="row_swind"><div class="lb hide-all">风位</div><div class="btns" id="swind"></div></div>
     <div class="row"><div class="lb hide-all">花牌</div><div class="tiles" id="flowers"></div>
       <span class="fcount" id="fcount">0 张</span></div>
   </div>
@@ -1167,6 +1253,7 @@ function setLayout(idx,remember){
   S.layout=layoutPx();                   /* 只作状态记录/调试用 */
   autoSize();
   fillLayoutOptions();
+  syncBlockCols();                     /* ★ v2.9.53 牌尺寸变了，四块门槛跟着变 */
   if(remember!==false){try{localStorage.setItem(LAYOUT_KEY,String(LAYOUT_IDX));}catch(e){}}
 }
 /* ---------- 按键尺寸（★ v2.7.6 多档；★ v2.7.7 默认＝最小档；★ v2.8.2 补两个更小的档；
@@ -1220,6 +1307,7 @@ function applyBtnSize(idx,remember){
     root.style.setProperty("--btn-pad-x",L.px+"px");
   }
   fillBtnOptions();
+  syncBlockCols();                     /* ★ v2.9.53 按钮字号/内边距变了，四块门槛跟着变 */
   if(remember!==false){try{localStorage.setItem(BTN_KEY,String(BTN_IDX));}catch(e){}}
 }
 /* ★ v2.8.4：尺寸＝**直接按档位 px 等比缩放**（不再看屏幕）——
@@ -2086,35 +2174,14 @@ function seedLive(){
   }).catch(()=>{updateLive();});
 }
 
-/* ---------- ★ v2.9.40：横屏时把「复选框」并进模式行 ----------
-   横屏截图里「自摸 / 和绝张 / 杠上开花 / 妙手回春」是紧跟在「暗杠」右边、同一行的；
-   而它们在 DOM 里属于下一张卡片（选项区的第 1 行 #row_opts）。
-   这里按媒体查询条件把那一行**搬进**模式行的容器（.modrow），竖屏再搬回去。
-
-   ★ 为什么用 JS 搬 DOM 而不是纯 CSS：两块在不同卡片里，CSS 没法跨父级挪位置
-     （没有 :has 的情况下，连「让 A 的父级变成 B 的兄弟」都做不到）。
-   ★ 为什么用 matchMedia 而不是只在启动时判断一次：手机横竖屏切换、
-     平板拖窗口大小都会实时改变结果，监听 change 才能跟着变，不用刷新页面。
-   ★ 搬运时只动 #opts 这一个 div（不是整张卡片），卡片本身/标题/圈风风位花牌都不受影响。 */
-const MQ_LAND=matchMedia("(orientation:landscape) and (min-width:820px)");
-let OPTS_MOVED=false;
-function syncOptsRow(){
-  const box=el("opts"), holder=el("row_opts"), modrow=document.querySelector(".modrow");
-  if(!box||!holder||!modrow)return;
-  if(MQ_LAND.matches){
-    if(box.parentNode===modrow)return;      /* 已经在模式行里了 */
-    modrow.appendChild(box);
-    holder.style.display="none";           /* 空壳留占位会多出一条空隙，直接收掉 */
-    box.classList.add("inline-opts");
-    OPTS_MOVED=true;
-  }else{
-    if(!OPTS_MOVED&&box.parentNode===holder)return;
-    holder.appendChild(box);
-    holder.style.display="";
-    box.classList.remove("inline-opts");
-    OPTS_MOVED=false;
-  }
-}
+/* ---------- ★ v2.9.40 的「复选框搬进模式行」已在 v2.9.50 废止 ----------
+   v2.9.40 为了省横屏的一行高度，用 JS 把 #opts 搬进 .modrow、把 #row_swind 搬进
+   #row_rwind。省下高度是真的，代价是**DOM 变成嵌套**：粉块整条裹住绿块、黄块整条
+   裹住紫块，外层底色必然盖到内层，四色看起来只剩两种。
+   用户 m06603 要求「前面的背景色不覆盖到后面，相当于两行两列」，因此 v2.9.50 把
+   四块改成 .blkgrid 的直接子项（同一层级），位置由网格负责，不再需要 JS 搬家。
+   同时删除了两处旧实现：横屏媒体查询常量，以及那个负责搬家的函数（本文件内已无
+   任何「把一块搬进另一块」的代码）。 */
 
 /* ---------- ★ v2.9.41：紧凑合并（横竖屏都生效） ---------- */
 /* 用户 m03251 的要求：
@@ -2128,12 +2195,9 @@ let V41_DONE=false;
 function applyV41Layout(){
   if(V41_DONE)return;
   V41_DONE=true;
-  /* ① 风位并进风圈行 */
-  const rw=el("row_rwind"), sw=el("row_swind");
-  if(rw&&sw&&sw.parentNode!==rw){
-    rw.appendChild(sw);
-    rw.classList.add("merged");
-  }
+  /* ① 风位**不再**并进风圈行（★ v2.9.50）：那样做会让黄色块裹住紫色块，
+        外层底色盖掉内层 —— 用户要的是两行两列、互不覆盖。
+        现在风圈/风位各自是 .blkgrid 里的一格，位置由网格排，不需要搬。 */
   /* ② 和张并进立牌行 */
   const rh=el("row_hand"), rn=el("row_win");
   if(rh&&rn&&rn.parentNode!==rh){
@@ -2253,6 +2317,131 @@ function syncFullBtn(){
     document.addEventListener(ev, function(){ syncFullBtn(); }, false);
   });
 
+/* ---------- 四区块列数自适应（★ v2.9.53）----------
+   用户要求：这四块里的按键**永不换行**（m07910）；两行两列实在放不下时，
+   允许整体退成四行一列（m07934）。
+
+   为什么要用 JS 量、不用媒体查询：
+   按钮宽度 = 字号 + 左右内边距，而这两样都受顶栏「布局 / 按键」两档设置控制，
+   一共 7 × 6 = 42 种组合。写死一个 px 断点，换个档位就判错（宽屏被判成窄、
+   或者判成两列后按钮溢出）。所以这里直接量真实需求宽度。
+
+   判据：两列所需宽 = max(第一行两块) + max(第二行两块) + 列间距。
+   四块的顺序固定是 模式 / 开关 / 风圈 / 风位，所以「第一行」是 模式+开关、
+   「第二行」是 风圈+风位 —— 与 grid 的行优先落格顺序一致。
+   量的是 scrollWidth（内容真实宽）而不是 clientWidth（会被 flex 压缩影响）。 */
+
+function blkNeedWidth(box){
+  /* 一块「不换行」的真实宽度：max(各行内容宽) + 左右 padding + 边框 */
+  if(!box) return 0;
+  const rows = box.querySelectorAll(".btns, .modrow");
+  let need = 0;
+  rows.forEach(function(r){
+    const cs = getComputedStyle(r);
+    const gap = parseFloat(cs.columnGap) || 0;
+    let w = 0, n = 0;
+    for(const c of r.children){ w += c.getBoundingClientRect().width; n++; }
+    w += gap * Math.max(0, n - 1);
+    if(w > need) need = w;
+  });
+  const bcs = getComputedStyle(box);
+  need += (parseFloat(bcs.paddingLeft) || 0) + (parseFloat(bcs.paddingRight) || 0);
+  need += (parseFloat(bcs.borderLeftWidth) || 0) + (parseFloat(bcs.borderRightWidth) || 0);
+  return Math.ceil(need);
+}
+
+let blkColsTimer = null;
+function syncBlockCols(){
+  const g = document.querySelector(".blkgrid");
+  if(!g) return;
+  const boxes = [];
+  for(const c of g.children){ if(c.classList && c.classList.contains("blk")) boxes.push(c); }
+  if(boxes.length !== 4) return;         /* 结构不对就什么都不做，保持现状最安全 */
+  /* 先按「两列」量（清掉 onecol / tight / tight2，否则量到的是被撑满的一列、或收紧后的宽度） */
+  g.classList.remove("onecol");
+  g.classList.remove("tight");
+  g.classList.remove("tight2");
+  const w = boxes.map(blkNeedWidth);
+  const gcs = getComputedStyle(g);
+  const gap = parseFloat(gcs.columnGap) || 0;
+  const need2 = Math.max(w[0], w[2]) + Math.max(w[1], w[3]) + gap;
+  const avail = g.clientWidth;
+  /* 留 1px 容差：亚像素舍入会让「刚好相等」时出横向滚动条 */
+  const one = need2 > avail + 1;
+  let need = need2, tight = 0;
+  if(one){
+    g.classList.add("onecol");
+    /* 一列时四块各自铺满整行，逐块量：任何一块放不下就再收紧一档 */
+    need = Math.max.apply(null, boxes.map(blkNeedWidth));
+    if(need > avail + 1){
+      g.classList.add("tight");
+      tight = 1;
+      need = Math.max.apply(null, boxes.map(blkNeedWidth));
+      if(need > avail + 1){
+        g.classList.add("tight2");
+        tight = 2;
+        need = Math.max.apply(null, boxes.map(blkNeedWidth));
+      }
+    }
+  }
+  g.title = (one ? "四行一列" : "两行两列") + "（需要 " + need + "px，可用 "
+          + Math.round(avail) + "px" + (tight ? "，已收紧留白" : "") + "）";
+  g.dataset.blkNeed = String(need);
+  g.dataset.blkCols = one ? "1" : "2";
+  g.dataset.blkTight = String(tight);
+  /* 收到最紧仍放不下：说明这块屏连 4 个按钮的单行都排不开，
+     保留 overflow-x:auto 兜底（绝不折行、绝不裁掉按钮） */
+  g.dataset.blkOverflow = need > avail + 1 ? "1" : "0";
+}
+function syncBlockColsLater(){
+  clearTimeout(blkColsTimer);
+  blkColsTimer = setTimeout(syncBlockCols, 80);
+}
+window.addEventListener("resize", syncBlockColsLater);
+window.addEventListener("orientationchange", syncBlockColsLater);
+
+/* ---------- 四区块配色（★ v2.9.49）----------
+   服务端把四色算好（已做过深浅判断），这里只负责写进 CSS 变量。
+   单独拉一次配置而不塞进 /api/score 的返回里，是因为配色是「页面级」的、
+   跟算不算番无关；顺带做 localStorage 缓存，第二次打开不闪。
+   ★ 缓存只用来「首屏先按上次的颜色画」，最终仍以服务端返回为准。
+   ★ 注意：本段是 CSS 式块注释，正文里不能出现能闭合自身的两个字符。 */
+const BLK_KEY="mj_blocks";
+function applyBlocks(cfg){
+  if(!cfg||!cfg.colors||cfg.colors.length!==4)return;
+  const root=document.documentElement;
+  const keys=["mode","opts","rwind","swind"];
+  for(let i=0;i<4;i++){
+    root.style.setProperty("--blk-"+keys[i], cfg.colors[i]);
+    const box=document.querySelector(".blk-"+keys[i]);
+    if(box){
+      if(cfg.dark&&cfg.dark[i]) box.classList.add("dark");
+      else box.classList.remove("dark");
+    }
+  }
+  /* ★ v2.9.50：#opts 不再被搬进模式行，它自己的容器 .blk-opts 就是它的格子，
+     深浅 class 直接加在 .blk-opts 上（上面那个循环已经做了），不用再补一遍。 */
+}
+function saveBlocks(cfg){
+  try{ localStorage.setItem(BLK_KEY, JSON.stringify(cfg)); }catch(e){}
+}
+function loadBlocksCache(){
+  try{
+    const v=localStorage.getItem(BLK_KEY);
+    if(v) applyBlocks(JSON.parse(v));
+  }catch(e){}
+}
+async function refreshBlocks(){
+  try{
+    const r=await fetch("/api/client_cfg",{cache:"no-store"});
+    const j=await r.json();
+    if(j&&j.ok&&j.blocks){
+      applyBlocks(j.blocks);
+      saveBlocks(j.blocks);
+    }
+  }catch(e){}
+}
+
 /* ---------- 启动 ---------- */
 (async function(){
   loadToken();
@@ -2267,18 +2456,20 @@ function syncFullBtn(){
   /* ★ v2.9.9：统计表用**事件委托**接点击（行是后画的，不能逐个绑） */
   {const sb=el("statbody"); if(sb&&sb.addEventListener)sb.addEventListener("click",statRowClick);}
   updateJumpBtns();                    /* ★ v2.7.9 底部跳转按钮：没得滚就置灰 */
-  syncOptsRow();                       /* ★ v2.9.40 按当前横竖屏摆一次复选框 */
   applyV41Layout();                    /* ★ v2.9.41 风位/和张并进上一行 + 隐藏顶栏 */
   loadFbar();                          /* ★ v2.9.42 恢复上次的底栏收放状态 */
   syncFullBtn();                       /* ★ v2.9.48 全屏按钮文案跟状态走 */
-  try{MQ_LAND.addEventListener("change",syncOptsRow);}catch(e){MQ_LAND.addListener(syncOptsRow);}
+  loadBlocksCache();                   /* ★ v2.9.49 先按上次的区块配色画一版 */
+  refreshBlocks();                     /* ★ v2.9.49 再向服务端确认，返回后覆盖 */
   try{
     const h=await api("/api/health");
     el("st").textContent="已连接";
   }catch(e){el("st").textContent="未连接";}
   render();
+  syncBlockCols();                /* ★ v2.9.53 render() 建完按钮才量得到真实宽度 */
   seedLive();
   autoSize();
+  syncBlockColsLater();           /* ★ v2.9.53 autoSize() 可能改了变量，停一拍再量一次 */
   document.addEventListener("keydown",e=>{
     /* ★ v2.9.4：Esc 先把「设置 / 口令」弹窗关掉，再取消待选吃 */
     if(e.key==="Escape"){hideSet();hideDlg();S.pending=[]&&render();}
@@ -2617,6 +2808,44 @@ class Handler(BaseHTTPRequestHandler):
                     % (exc,))
         return render_wall_page(APP_NAME)
 
+    def _client_cfg_json(self) -> Dict:
+        """网页客户端要的页面级配置（★ v2.9.49）
+
+        目前只有四区块配色。**故意做得这么小** —— 这个接口匿名可读，
+        多塞一个字段就多一分泄漏面。以后要加新的「页面级」配置再往里扩，
+        但凡是涉及口令/统计/局域网的一律不要放这里。
+        """
+        try:
+            from mahjong_web_blocks import block_theme
+        except Exception:            # noqa: BLE001
+            # 配色模块缺失也不该让手机白屏 —— 退回内置马卡龙常量
+            return {"ok": True, "blocks": {
+                "id": "macaron",
+                "colors": ["#EBBCD0", "#BCEBD0", "#EBE2BC", "#D0BCEB"],
+                "dark": [False, False, False, False],
+                "text": ["#333333"] * 4,
+                "chip": ["#FFFFFF"] * 4,
+            }}
+        pid = ""
+        try:
+            # ★ 取配置的方式与 _wall_json 完全一致：handler 上可能没有这份配置，
+            #   要回查所属 ApiServer；照抄它能保证「桌面端改完配色，网页刷新即生效」。
+            cfg = getattr(self, "wall_cfg", None)
+            if cfg is None:
+                owner = getattr(self, "wall_owner", None)
+                cfg = getattr(owner, "wall_cfg", None)
+            pid = str((cfg or {}).get("web_block_palette") or "")
+        except Exception:            # noqa: BLE001
+            pid = ""
+        th = block_theme(pid)
+        return {"ok": True, "blocks": {
+            "id": th["id"],
+            "colors": list(th["colors"]),
+            "dark": list(th["dark"]),
+            "text": list(th["text"]),
+            "chip": list(th["chip"]),
+        }}
+
     def _wall_json(self) -> dict:
         """GET /api/wall?day=YYYY-MM-DD（★ v2.9.35）：看板要画的全部数据
 
@@ -2860,6 +3089,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(self._stats_json())
             if path == "/api/wall":              # ★ v2.9.35 大屏看板数据
                 return self._send(self._wall_json())
+            if path == "/api/client_cfg":        # ★ v2.9.49 网页四区块配色
+                return self._send(self._client_cfg_json())
             if path == "/api/stats_detail":      # ★ v2.9.9 逐手牌明细
                 return self._send(self._stats_detail_json())
             if path in ("/api/waits", "/api/wins", "/api/waits_all"):
