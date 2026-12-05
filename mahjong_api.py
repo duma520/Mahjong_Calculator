@@ -12,9 +12,9 @@
         · 进程内： score_hand(..., readout=True, base_dir=r"C:\Mahjong_Calculator",
                              voice_set="鲸宝")
         · 命令行： Mahjong_Calculator.exe --hand "..." --readout --dir "C:\Mahjong_Calculator"
-                   （加 `--voice-set 鲸宝` 换语音包；默认用「女声」）
+                   （加 `--voice-set 女声` 换语音包；★ v2.9.59 起默认用「晓辰」）
         · HTTP  ： GET /api/readout?total=123  → 中文读法 + 每段音频的文件名与下载地址
-                   （加 `&set=女声` 换语音包）
+                   （加 `&set=女声` 换语音包；默认「晓辰」）
     · ★ v2.9.3 《数字》下可以放**多套**录音（一套一个子目录，目录名＝语音包名）；
     · 本文件只为**浏览器**服务：内联一份单文件 Web 客户端（手机/平板打开就能算番），
       `/api/*` 是这份页面自己用的路由。**默认不需要口令**（想加门槛再传 --token）。
@@ -71,7 +71,7 @@
     ★ v2.9.3 选语音包：《数字》下可以放**多套**录音（一套一个子目录，目录名就是包名，
     如 `数字\\鲸宝\\`、`数字\\女声\\`）。用哪一套一共有三个层次，就近覆盖：
         ① 请求参数：`/api/readout?total=123&set=女声`（POST 里写 "set"）；
-        ② 服务器端默认：桌面端「设置 → 通用 → 语音包」（默认「女声」），
+        ② 服务器端默认：桌面端「设置 → 通用 → 语音包」（★ v2.9.59 起默认「晓辰」），
            起服务时也可用 `--voice-set 名字` 指定；/api/version 会报 voice_set / voice_sets；
         ③ 页面自己的选择：Web 页面上「语音：」下拉（存在浏览器本地，刷新还在）。
     取音频：默认套用 `/audio/<文件名>`，指定套用 `/audio/<语音包>/<文件名>`
@@ -101,7 +101,7 @@
   "readout": true,                             # ★ v2.9.0 结果里附读番（念法与音频清单）
   "speak": false                               # ★ 顺手在本机念出来（手机端用 /api/readout）
 }
-读番相关参数（★ v2.9.3）：`set=女声` 选用《数字》下的哪一套录音（不给＝服务器端默认）。
+读番相关参数（★ v2.9.3）：`set=女声` 选用《数字》下的哪一套录音（不给＝服务器端默认，★ v2.9.59 默认「晓辰」）。
 
 张数口径（易错）：`concealed` 是「整手牌」且**包含和张**，长度必须 = 14 - 3×副露数；
 `win` 只用来指出其中哪一张是和张（可省，则取 concealed 最后一张）。
@@ -129,7 +129,10 @@ if HERE not in sys.path:
 
 from mahjong_core import (APP_VERSION, BADGE_COLORS, BADGE_DARK_TEXT,  # noqa: E402
                           BADGE_ORDER,
-                          BADGE_TEXTS, MahjongFanCalculator, Meld, Options,
+                          BADGE_TEXTS, FLOWER_BADGE_COLORS,
+                          FLOWER_BADGE_TEXT, flower_badge_colors,
+                          flower_badge_palette_of, flower_badge_text,
+                          MahjongFanCalculator, Meld, Options,
                           TILE_CODES, VOICE_DIR_NAME, VOICE_SET_DEFAULT, VoicePlayer,
                           all_badges, code_of, count_voice_clips, find_voice_dir,
                           name_of, num_of, readout_info, resolve_voice_dir, suit_of,
@@ -210,7 +213,8 @@ class Engine:
                             voice_set=self.voice_set if voice_set is None else voice_set)
         played = False
         if info["ok"]:
-            played = voice.play([c["path"] for c in info["clips"]])
+            played = voice.play([c["path"] for c in info["clips"]],
+                                voice_dir=str(info.get("dir") or "") or None)
         self._with_urls(info)
         info["played"] = played
         return info
@@ -278,7 +282,7 @@ class Engine:
     def readout_request(self, body: dict) -> dict:
         """读番接口的请求体解析（GET 查询串 / POST JSON 共用）
 
-        {"total":123,"prefix":true,"speak":false,"set":"女声"} → 念法 + 音频清单
+        {"total":123,"prefix":true,"speak":false,"set":"晓辰"} → 念法 + 音频清单
         ★ v2.9.3：`set`（别名 voice_set / pack）＝用《数字》下哪一套录音；不给就用服务器端默认。
         """
         raw = body.get("total", body.get("n"))
@@ -783,8 +787,12 @@ main{padding:10px 10px 120px;max-width:760px;margin:0 auto}
 .row .lb{width:44px;flex:none;color:var(--grey);font-size:13px}
 .tiles{display:flex;gap:var(--gw);flex-wrap:wrap;align-items:center}
 .tiles img{width:var(--pw);height:var(--ph);display:block}
-.tiles .ph{width:var(--pw);height:var(--ph);border:1px dashed var(--line);border-radius:4px;
- display:flex;align-items:center;justify-content:center;color:#b9c2cd;font-size:11px}
+/* ★ v2.9.56：立牌区「空位虚线框」。原来是 #dde3ec（表格线的颜色）配 1px 虚线，
+   在白卡底上实测几乎看不见 —— 用户要的是「更直观地知道牌的数量」，就得看得清。
+   现在：边框加深到 #9aa8b8、虚线改为 4/3 的疏密、加极浅底色，尺寸跟牌一样大。 */
+.tiles .ph{width:var(--pw);height:var(--ph);border:1px dashed #9aa8b8;border-radius:4px;
+ background:#f7f9fc;display:flex;align-items:center;justify-content:center;
+ color:#b9c2cd;font-size:11px;box-sizing:border-box}
 .meldgap{display:inline-block;width:10px;flex:none}
 .empty{color:#9aa3ae;font-size:13px}
 .tot{font-size:30px;font-weight:700;line-height:1.1}
@@ -855,6 +863,13 @@ select{font:inherit;font-size:var(--btn-fs);border:1px solid var(--line);backgro
  background:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
 .ftile img{width:var(--fwi);height:var(--fhi);pointer-events:none}
 .ftile.sel{border-color:var(--blue);background:#eaf2ff}
+/* ★ v2.9.54：花牌角标 —— 8 张各一个颜色，数字＝已选张数
+   与牌池那套 .bds/.bd 分开：牌池角标可能一张牌挂好几个圆点，
+   花牌每张只能选一次，一张花牌永远只有一个角标。
+   未选中时 .fb 不存在（与牌池「有才显示」同口径）。 */
+.ftile .fb{position:absolute;top:-7px;right:-7px;min-width:18px;height:18px;
+ padding:0 3px;border-radius:9px;font-size:11px;font-weight:700;line-height:18px;
+ text-align:center;box-shadow:0 0 0 2px #fff;pointer-events:none}
 .fcount{color:var(--grey);font-size:13px;margin-left:4px}
 .tip{color:var(--grey);font-size:12px;line-height:1.6}
   /* ★ v2.9.46：所有模式都隐藏的「说明书」文字 —— 牌选择区那句说明、选项标题、
@@ -1022,7 +1037,10 @@ body.v41-nobar main{padding-top:8px}
     <div class="row"><div class="lb">副露</div><div class="tiles" id="m_melds"></div></div>
     <div class="row" id="row_hand"><div class="lb">立牌</div><div class="tiles" id="m_hand"></div></div>
     <div class="row" id="row_win"><div class="lb">和张</div><div class="tiles" id="m_win"></div></div>
-    <div class="row"><div class="lb">花牌</div><div class="tiles" id="m_flower"></div></div>
+    <!-- ★ v2.9.54：这里原本还有一行「花牌」，与上方选项区第 4 行重复，
+         用户 m08607「删除 和牌下面一行的花牌，因为上面已经选择，
+         不需要重复显示」—— 已删除。
+         取消已选花牌的方式：再点上方那张小图（toggleFlower）。 -->
     <div class="tip" id="hint"></div>
   </div>
 
@@ -1105,7 +1123,7 @@ body.v41-nobar main{padding-top:8px}
        所以这两块只读勾选区整块撤掉 —— 手机上设置弹窗短一大截 -->
   <div class="tip">
     「读番」＝把「合计 N 番」念出来（音频在电脑端《数字》目录里，手机自己出声）。<br>
-    「语音」＝读番用哪一套录音，默认「女声」；电脑端「设置 → 通用 → 语音包」改的是它的默认值。<br>
+    「语音」＝读番用哪一套录音，默认「晓辰」；电脑端「设置 → 通用 → 语音包」改的是它的默认值。<br>
     「昵称」＝这台设备在统计里叫什么（只认人用，随便填；重名会自动加 #2）。<br>
     「统计列」「明细列」＝<b>由电脑端统一设置</b>（这里不再列出来，也没必要列）。<br>
     想增减列 / 调整顺序，请去电脑端「设置 → 统计列」勾选 —— 改完<b>所有手机、平板下次打开（刷新）都跟着变</b>。<br>
@@ -1175,6 +1193,10 @@ const MODES=[["stand","立牌"],["chi","吃"],["peng","碰"],["minggang","明杠
    服务端渲染页面时注入。改颜色只改 mahjong_core.py，两端一起变，不要在这里写死。 */
 const BADGE_ORDER=__BADGE_ORDER__;
 const BADGE_COLORS=__BADGE_COLORS__;
+/* ★ v2.9.54：花牌角标的 8 种颜色 —— 同样与桌面版共用
+   mahjong_core.FLOWER_BADGE_COLORS / FLOWER_BADGE_TEXT，不要在这里写死。 */
+const FLOWER_BADGE_COLORS=__FLOWER_BADGE_COLORS__;
+const FLOWER_BADGE_TEXT=__FLOWER_BADGE_TEXT__;
 const BADGE_TEXTS=__BADGE_TEXTS__;
 const BADGE_DARK_TEXT=__BADGE_DARK_TEXT__;
 const ROUNDS=["东","南","西","北"];
@@ -1357,8 +1379,28 @@ function img(code){return '<img src="'+q("/tiles/"+code+".png")+'" alt="'+code+'
 function imgClk(code,fn){return '<img class="clk" onclick="'+(fn||"minus")+'(\''+code+'\')" src="'+
   q("/tiles/"+code+".png")+'" alt="'+code+'" title="点上一下可减一张">';}
 function mkTiles(box,codes,emptyText,clickable,fn){
+  /* ★ v2.9.57：emptyText 显式传空串时表示「空着就空着，一个字都不要」——
+     不能被下面的 ||"（空）" 兜底成「（空）」。立牌行/和张行靠这条留白，
+     再由 handSlots() 补空位虚线框（用户 m10320：「首先这些字可以删除了」）。 */
+  if(!codes.length && emptyText === ""){ box.innerHTML = ""; return; }
   box.innerHTML = codes.length? codes.map(c=>clickable?imgClk(c,fn):img(c)).join("")
     : '<div class="empty">'+(emptyText||"（空）")+'</div>';
+}
+/* ★ v2.9.56：立牌区补「空位虚线框」—— 还差几张就补几个框，一眼看出牌够不够。
+   用户 m09553：「立牌区增加小框框，更直观地知道牌的数量情况，这些小框框要根据
+   屏幕宽度自动换行」。.tiles 本身是 flex-wrap:wrap，框天然会自动换行，
+   所以这里只负责按 needConcealed() 算出缺几张、拼一串 .ph 出来。
+   need<=0 或已经够张时返回空串，不影响原有渲染。 */
+function handSlots(need){
+  /* ★ S.concealed 是 {牌:张数} 的对象，不是数组 —— 不能直接取 .length，
+     必须走 concealedList() 展开成张数才准（v2.9.56 首版错用 .length，
+     对象没有 length 得 undefined，算出来是 NaN，空手牌时一个框都不出）。 */
+  const have = concealedList().length;
+  const gap = Math.max(0, (need|0) - have);
+  if(!gap) return "";
+  let out = "";
+  for(let i=0;i<gap;i++) out += '<span class="ph"></span>';
+  return out;
 }
 /* ★ 副露渲染（与桌面版一致，v2.7.1 修）：
    明杠 / 碰 / 吃 = 全部正面；**暗杠 = 面·背·背·面**（中间两张用 empty.png 牌背）；
@@ -1366,7 +1408,7 @@ function mkTiles(box,codes,emptyText,clickable,fn){
    ★ v2.8.1：每一张都能点（**含暗杠的牌背**）＝**撤销那一组吃/碰/杠** ——
    点错牌不用整手「重置」，点一下那一组就没了（与桌面版 v2.7.2 同口径）。 */
 function meldHtml(){
-  if(!S.melds.length)return '<div class="empty">（暂无吃碰杠）</div>';
+  if(!S.melds.length)return "";   /* ★ v2.9.57：空着就空着，不再显示「（暂无吃碰杠）」 */
   return S.melds.map((m,i)=>{
     const t=(m.tiles||[]).slice();
     let codes=t;
@@ -1525,9 +1567,14 @@ function baseHint(){return "立牌还差 "+Math.max(0,needConcealed()-concealedL
 function render(){
   setTimeout(updateJumpBtns,0);           /* ★ v2.7.9：内容长度变了→跳转按钮该亮/该灰 */
   el("m_melds").innerHTML=meldHtml();      /* ★ 副露：暗杠要显示为 面·背·背·面 */
-  mkTiles(el("m_hand"),concealedList(),"（请在牌池点牌）",true);   /* 点一张 = 减一张 */
-  mkTiles(el("m_win"),S.win?[S.win]:[],"（未指定）",true);
-  mkTiles(el("m_flower"),S.flowers,"（未选花牌）",true,"toggleFlower");  /* ★ v2.8.1：点一张＝取消这张花牌 */
+  mkTiles(el("m_hand"),concealedList(),"",true);   /* 点一张 = 减一张；空态不再显示文字 */
+  /* ★ v2.9.56：立牌区补空位虚线框（还差几张补几个，宽度不够自动换行） */
+  el("m_hand").insertAdjacentHTML("beforeend",handSlots(needConcealed()));
+  /* ★ v2.9.57：和张这一格也画成空位虚线框（不再显示「（未指定）」文字）——
+     用户 m10320：「图3 的应该是 14 个，不是 13 个，还少一个，就是和牌那里少了一个」。
+     立牌 13 格 + 和张 1 格 ＝ 14 格，才是完整的一手牌。 */
+  if(S.win){ mkTiles(el("m_win"),[S.win],"",true); }
+  else { el("m_win").innerHTML='<span class="ph"></span>'; }
   el("hint").textContent=baseHint();
 
   /* 模式 */
@@ -1553,9 +1600,17 @@ function render(){
 }
 /* 花牌行：与桌面版一样，8 张小图 + 「N 张」；只建一次，刷新只改选中状态 */
 let FLOWER_BUILT=false;
+/* ★ v2.9.54：每张花牌自己一个颜色的角标，显示「已选张数」。
+   花牌每张只能选一次，所以选中必然是 1；未选中时不渲染 .fb（与牌池
+   「有才显示」同口径）。颜色取 FLOWER_BADGE_COLORS（源头在 mahjong_core）。 */
+function flowerBadge(code,n){
+  if(!n)return "";
+  const bg=FLOWER_BADGE_COLORS[code]||"#666666";
+  return '<span class="fb" style="background:'+bg+';color:'+FLOWER_BADGE_TEXT+'">'+n+'</span>';
+}
 function buildFlowers(){
   el("flowers").innerHTML=FLOWER.map(code=>
-    '<div class="ftile" data-code="'+code+'">'+img(code)+'</div>').join("");
+    '<div class="ftile" data-code="'+code+'">'+img(code)+flowerBadge(code,0)+'</div>').join("");
   document.querySelectorAll("#flowers .ftile").forEach(node=>{
     node.addEventListener("click",e=>{e.preventDefault();toggleFlower(node.dataset.code);});
   });
@@ -1564,7 +1619,12 @@ function buildFlowers(){
 function updateFlowers(){
   if(!FLOWER_BUILT){buildFlowers();return;}
   document.querySelectorAll("#flowers .ftile").forEach(node=>{
-    node.classList.toggle("sel",S.flowers.includes(node.dataset.code));
+    const code=node.dataset.code, on=S.flowers.includes(code);
+    node.classList.toggle("sel",on);
+    /* 角标跟着选中状态同步：选中才有，数字固定 1 */
+    const old=node.querySelector(".fb");
+    if(!on){ if(old)old.remove(); }
+    else if(!old){ node.insertAdjacentHTML("beforeend",flowerBadge(code,1)); }
   });
   el("fcount").textContent=S.flowers.length+" 张";
 }
@@ -2539,7 +2599,7 @@ MANIFEST = {
 
 def render_web_client(app_name: str = APP_NAME, show=(), speak_default: bool = True,
                       voice_set=None, voice_sets=None, stats_cols=None,
-                      detail_cols=None) -> str:
+                      detail_cols=None, flower_palette=None) -> str:
     """生成 Web 客户端页面（★ v2.7.5；★ v2.9.1 加 `speak_default`；★ v2.9.3 加语音包）
 
     四件事：① 填应用名；② 决定模式行里「接口自测页 / 换口令」两个按钮**显示还是隐藏**（见 WEB_SHOW_ITEMS）；
@@ -2562,6 +2622,8 @@ def render_web_client(app_name: str = APP_NAME, show=(), speak_default: bool = T
     html = html.replace("__BADGE_COLORS__", json.dumps(dict(BADGE_COLORS), ensure_ascii=True))
     html = html.replace("__BADGE_TEXTS__", json.dumps(dict(BADGE_TEXTS), ensure_ascii=True))
     html = html.replace("__BADGE_DARK_TEXT__", json.dumps(list(BADGE_DARK_TEXT), ensure_ascii=True))
+    # ★ v2.9.54：花牌角标的 8 种颜色（唯一真源在 mahjong_core，桌面版直接 import）
+    # （花牌角标配色在函数末尾统一处理，见 flower_palette 参数）
     packs = [str(s["name"]) if isinstance(s, dict) else str(s)
              for s in (voice_sets or ())]
     cur = resolve_voice_dir(voice_set, None)
@@ -2581,6 +2643,13 @@ def render_web_client(app_name: str = APP_NAME, show=(), speak_default: bool = T
     html = html.replace("__DETAIL_COL_DEFAULT__", json.dumps(
         list(detail_cols_normalize(detail_cols, DETAIL_COLS_WEB_DEFAULT)),
         ensure_ascii=True))
+    # ★ v2.9.55：花牌角标配色方案 —— 8 个底色 + 文字色由 mahjong_core 算好再注入，
+    #   页面只管用（换方案只改 mahjong_core，页面不用跟着改）
+    _fb_pid = flower_badge_palette_of(flower_palette)
+    html = html.replace("__FLOWER_BADGE_COLORS__", json.dumps(
+        dict(flower_badge_colors(_fb_pid)), ensure_ascii=True))
+    html = html.replace("__FLOWER_BADGE_TEXT__", json.dumps(
+        flower_badge_text(_fb_pid), ensure_ascii=True))
     return html
 
 
@@ -3001,7 +3070,10 @@ class Handler(BaseHTTPRequestHandler):
                                                     self, "stats_cols", None),
                                                 # ★ v2.9.10：明细面板默认显示哪几列
                                                 detail_cols=getattr(
-                                                    self, "detail_cols", None)),
+                                                    self, "detail_cols", None),
+                                                # ★ v2.9.55：花牌角标配色方案
+                                                flower_palette=getattr(
+                                                    self, "flower_badge_palette", None)),
                               ctype="text/html; charset=utf-8", no_store=True)
         if path == "/debug":
             return self._send(DEBUG_HTML.replace("__APP__", APP_NAME),
@@ -3159,7 +3231,7 @@ class ApiServer:
                  base_dir: Optional[str] = None, speak_default: bool = True,
                  voice_set: Optional[str] = None,
                  stats: Optional["StatsDB"] = None, stats_cols=None,
-                 detail_cols=None, wall_cfg=None):
+                 detail_cols=None, wall_cfg=None, flower_badge_palette=None):
         self.host = host
         self.port = int(port)
         self.token = token or ""
@@ -3182,6 +3254,9 @@ class ApiServer:
         # ★ v2.9.10：Web 明细面板默认显示哪几列（桌面端「设置 → 通用 → 明细显示列」传进来）
         self.detail_cols = detail_cols_normalize(detail_cols,
                                                  DETAIL_COLS_WEB_DEFAULT)
+        # ★ v2.9.55：花牌角标配色方案（桌面端「设置 → 读番 → 花牌角标配色」传进来；
+        #   改一次所有设备统一生效，手机不需要自己设置）
+        self.flower_badge_palette = flower_badge_palette_of(flower_badge_palette)
         self.engine = Engine(rules_path, base_dir=self.base_dir,
                              speak_default=self.speak_default, voice_set=self.voice_set)
         # ★ v2.9.6：算番统计库（SQLite / WAL）。

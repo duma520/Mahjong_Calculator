@@ -1079,6 +1079,69 @@ class WallBoardDialog(QDialog):
         self._cd_push_to_board()
         self.cd_state_save()
 
+    # ---- 对外接口（★ v2.9.58：主程序「设置 → ⏱ 计时」页用）
+    # 为什么不把状态机再实现一遍
+    #   倒计时的**真值**在内存里：`_cd_base_ms` + monotonic 锚点。cfg 里的
+    #   `wall_cd_remain_ms` 只是每 5 秒刷一次的落盘快照（见 _cd_save_every）。
+    #   设置页若自己按 cfg 算，读到的会比看板慢最多 5 秒 —— 两边数字对不上，
+    #   用户会当成 bug 报上来。所以设置页一律**问这里要此刻剩余**，
+    #   操作也一律转给下面这几个方法，状态机永远只有这一份。
+    def cd_remaining_now(self) -> int:
+        """此刻还剩多少毫秒（设置页读数用；不会触发任何副作用）"""
+        return int(self._cd_remaining_now())
+
+    def cd_minutes(self) -> int:
+        """当前选的时长（分钟，0 = 关闭倒计时）"""
+        return int(self.cfg.get("wall_cd_minutes") or 0)
+
+    def set_cd_minutes(self, mins: int) -> None:
+        """换时长 —— 走原来的槽 `_cd_minutes_changed`，别另写一套状态归位
+
+        顺手把底栏下拉同步过去（blockSignals 防回环），这样看板上看得见的
+        那个下拉也跟着变，不会出现「设置里显示 2 小时、看板上还写着 1 小时」。
+        """
+        mins = int(mins or 0)
+        box = getattr(self, "cmb_cd", None)
+        if box is not None:
+            pos = box.findData(mins)
+            if pos >= 0 and pos != box.currentIndex():
+                box.blockSignals(True)
+                try:
+                    box.setCurrentIndex(pos)
+                finally:
+                    box.blockSignals(False)
+        self._cd_minutes_changed()
+
+    def cd_start(self) -> None:
+        """开始 / 继续 / 重来（归零后再点是重来，语义在 countdown_next 里）"""
+        self._cd_start_clicked()
+
+    def cd_pause(self) -> None:
+        self._cd_pause_clicked()
+
+    def cd_reset(self) -> None:
+        self._cd_reset_clicked()
+
+    def set_cd_font_scale(self, scale: float) -> None:
+        """改倒计时字号倍数 → 立刻重绘画布（不重载数据，不碰倒计时状态）"""
+        try:
+            v = max(CD_FONT_SCALE_MIN, min(CD_FONT_SCALE_MAX, float(scale)))
+        except Exception:               # noqa: BLE001
+            return
+        self.cfg["wall_cd_font_scale"] = v
+        self.board.set_config(self.cfg)     # 画布 set_config 会重算并 update()
+        self.cd_state_save()
+
+    def cd_snapshot(self) -> Dict:
+        """一份只读快照：设置页刷新界面 / 判断按钮该不该亮都用它"""
+        return {
+            "minutes": int(self.cfg.get("wall_cd_minutes") or 0),
+            "state": str(self.cfg.get("wall_cd_state") or CD_STATE_IDLE),
+            "remain_ms": self.cd_remaining_now(),
+            "font_scale": float(self.cfg.get("wall_cd_font_scale",
+                                             CD_FONT_SCALE_DEFAULT)),
+        }
+
     # -------------------------------------------------- 数据
     def _fill_days(self) -> None:
         """日期下拉：今天 / 全部日期 + 库里实际有的日期（倒序）"""

@@ -61,7 +61,8 @@
     · 念法＝合计 + 中文读法 + 番（123 → 合计一百二十三番；15 → 合计十五番）。
     · 放音用 Windows 自带播放器（MCI/winmm），**不需要第三方库**；其它系统静默降级。
     · ★ v2.9.3 **可选语音包**：《数字》下每个子目录就是一套录音（目录名＝语音包名，
-      如「鲸宝」「女声」），**默认「女声」**。改的地方（就近覆盖）：
+      如「晓辰」「女声」「鲸宝」），**默认「晓辰」**（★ v2.9.59 起；v2.9.14~v2.9.58 曾是「女声」，
+      v2.9.3~v2.9.13 曾是「鲸宝」）。改的地方（就近覆盖）：
         ① 桌面端「设置 → 通用 → 语音包」（桌面端与 Web 页面的默认值一起改）；
         ② Web 页面上的「语音：」下拉（只影响这台手机/电脑，刷新还在）；
         ③ 别的程序：`score_hand(..., voice_set="鲸宝")` /
@@ -143,21 +144,21 @@ import time
 import traceback
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QIcon,
                            QPainter, QPen, QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
     QDialog, QDialogButtonBox,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QProgressBar, QPushButton,
+    QLayout, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
+    QMessageBox, QProgressBar, QPushButton,
     QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget,
     QTableWidget,
     QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
-__version__ = "2.9.53"
+__version__ = "2.9.60"
 APP_NAME = "国标麻将算番器"                 # 中文名（界面显示，保持不变）
 APP_NAME_EN = "Mahjong_Calculator"        # ★ v2.7.3 英文名：文件名 / exe / 打包目录统一用它
 SETTINGS_FILE = "mahjong_settings.json"
@@ -186,7 +187,7 @@ MODE_TEXTS = {"stand": "立牌", "chi": "吃", "peng": "碰",
 SPEAK_DEFAULT = True
 
 # ★ v2.9.3：读番用哪一套录音 —— 《数字》下每个子目录就是一套（目录名＝语音包名），
-#   默认用 `VOICE_SET_DEFAULT`（「女声」，见 mahjong_core）；设置里存 `voice_set`。
+#   默认用 `VOICE_SET_DEFAULT`（★ v2.9.59 起是「晓辰」，见 mahjong_core）；设置里存 `voice_set`。
 #   桌面端与 Web 端共用：桌面端在「设置 → 通用 → 语音包」里改，
 #   Web 页面在页面上的「语音：」下拉里改（页面上的选择只影响那台手机/电脑）。
 #   （`VOICE_SET` 这个默认值等下面 import 到 mahjong_core 之后再定，见「引擎导入」）
@@ -306,11 +307,17 @@ def save_settings(data: dict) -> bool:
 
 try:
     from mahjong_core import (BADGE_COLORS, BADGE_DARK_TEXT, BADGE_ORDER, BADGE_TEXTS,
-                              VOICE_DIR_NAME, VOICE_SET_DEFAULT, MahjongFanCalculator, Meld,
+                              FLOWER_BADGE_COLORS, FLOWER_BADGE_TEXT,
+                              FLOWER_BADGE_PALETTE_DEFAULT,
+                              flower_badge_colors, flower_badge_palette_ids,
+                              flower_badge_palette_of, flower_badge_palette_name,
+                              flower_badge_text, VOICE_DIR_NAME,
+                              VOICE_SET_DEFAULT, MahjongFanCalculator, Meld,
                               Options, VoicePlayer, all_badges, cli_main, cli_wanted, code_of,
                               counts_of, count_voice_clips, find_voice_dir, is_suit,
                               name_of, readout_info, resolve_voice_dir, suit_of, tile_of,
-                              voice_set_label, voice_set_names, voice_set_of, voice_sets)
+                              voice_set_label, voice_set_names, voice_set_of, voice_sets,
+                              warm_voice_cache)
     CORE_IMPORT_ERROR = None
 except Exception as _exc:       # noqa: BLE001
     MahjongFanCalculator = None      # type: ignore[assignment]
@@ -319,8 +326,9 @@ except Exception as _exc:       # noqa: BLE001
     VoicePlayer = None               # type: ignore[assignment]
     readout_info = find_voice_dir = count_voice_clips = None   # type: ignore[assignment]
     VOICE_DIR_NAME = "数字"
-    VOICE_SET_DEFAULT = "女声"
+    VOICE_SET_DEFAULT = "晓辰"        # ★ v2.9.59：与 mahjong_core 保持一致
     resolve_voice_dir = voice_sets = voice_set_names = None     # type: ignore[assignment]
+    warm_voice_cache = None                                     # type: ignore[assignment]
     voice_set_label = voice_set_of = None                       # type: ignore[assignment]
     all_badges = None                                           # type: ignore[assignment]
     BADGE_ORDER = ("stand", "angang", "minggang", "peng", "chi", "win")
@@ -329,6 +337,32 @@ except Exception as _exc:       # noqa: BLE001
     BADGE_TEXTS = {"stand": "立牌", "angang": "暗杠", "minggang": "明杠",
                    "peng": "碰", "chi": "吃", "win": "胡牌"}
     BADGE_DARK_TEXT = ("win",)
+    # ★ v2.9.55：花牌角标改成可切换的方案（失败兜底副本，必须与 mahjong_core 一致）
+    FLOWER_BADGE_PALETTE_DEFAULT = "macaron"
+    _FB_FALLBACK = {
+        "macaron": ("#E28D8D", "#E2CD8D", "#B8E28D", "#8DE2A2",
+                    "#8DE2E2", "#8DA2E2", "#B88DE2", "#E28DCD"),
+    }
+    FLOWER_BADGE_COLORS = dict(zip(("S1", "S2", "S3", "S4", "P1", "P2", "P3", "P4"),
+                                   _FB_FALLBACK[FLOWER_BADGE_PALETTE_DEFAULT]))
+    FLOWER_BADGE_TEXT = "#333333"
+
+    def flower_badge_palette_of(pid=None):        # noqa: D103
+        key = str(pid or "").strip()
+        return key if key in _FB_FALLBACK else FLOWER_BADGE_PALETTE_DEFAULT
+
+    def flower_badge_palette_ids():               # noqa: D103
+        return tuple(_FB_FALLBACK.keys())
+
+    def flower_badge_palette_name(pid=None):      # noqa: D103
+        return "马卡龙·粉嫩（默认）"
+
+    def flower_badge_colors(pid=None):            # noqa: D103
+        return dict(zip(("S1", "S2", "S3", "S4", "P1", "P2", "P3", "P4"),
+                        _FB_FALLBACK[flower_badge_palette_of(pid)]))
+
+    def flower_badge_text(pid=None):              # noqa: D103
+        return "#333333"
     code_of = name_of = tile_of = suit_of = is_suit = counts_of = None
     cli_main = cli_wanted = None     # type: ignore[assignment]
     CORE_IMPORT_ERROR = repr(_exc)
@@ -476,11 +510,76 @@ try:
     from mahjong_wall import (WallBoardDialog as WallBoardDialog_,
                               default_config as wall_default_config_,
                               normalize_config as wall_normalize_config_,
-                              SETTING_KEYS as WALL_SETTING_KEYS_)
+                              SETTING_KEYS as WALL_SETTING_KEYS_,
+                              # ★ v2.9.58：「设置 → ⏱ 计时」页要用的倒计时常量与纯函数。
+                              #   这些原本只有看板模块自己用，现在设置页也要，
+                              #   所以从这里一并取（mahjong_wall 已把它们 re-export 出来）。
+                              CD_MINUTES_ITEMS,
+                              CD_STATE_IDLE, CD_STATE_RUNNING,
+                              CD_STATE_PAUSED, CD_STATE_DONE,
+                              CD_FONT_SCALE_DEFAULT, CD_FONT_SCALE_MIN,
+                              CD_FONT_SCALE_MAX,
+                              fmt_countdown, countdown_visible,
+                              countdown_next, resume_countdown)
     WALL_IMPORT_ERROR = None
 except Exception as _exc:       # noqa: BLE001
     WallBoardDialog_ = None             # type: ignore[assignment]
     WALL_IMPORT_ERROR = repr(_exc)
+    # ★ v2.9.58：看板模块导入不了时，「⏱ 计时」页也要能显示（而不是让设置窗口整个炸）。
+    #   这里给一套与 mahjong_wall_core 逐字一致的兜底 —— 键名/取值必须同步改，
+    #   否则设置页在没有看板的机器上会显示错的东西。
+    CD_MINUTES_ITEMS = ((0, "关闭倒计时"), (60, "1 小时"),
+                        (120, "2 小时"), (180, "3 小时"))
+    CD_STATE_IDLE, CD_STATE_RUNNING = "idle", "running"
+    CD_STATE_PAUSED, CD_STATE_DONE = "paused", "done"
+    CD_FONT_SCALE_DEFAULT = 1.0
+    CD_FONT_SCALE_MIN, CD_FONT_SCALE_MAX = 0.5, 2.0
+
+    def fmt_countdown(remain_ms: int) -> str:        # type: ignore[misc]
+        total = max(0, int(remain_ms or 0)) // 1000
+        h, rem = divmod(total, 3600)
+        m, s = divmod(rem, 60)
+        return "%02d:%02d:%02d" % (h, m, s)
+
+    def countdown_visible(cfg) -> bool:             # type: ignore[misc]
+        try:
+            return int((cfg or {}).get("wall_cd_minutes") or 0) > 0
+        except Exception:           # noqa: BLE001
+            return False
+
+    def countdown_next(cfg):                        # type: ignore[misc]
+        c = cfg or {}
+        total = int(c.get("wall_cd_minutes") or 0) * 60 * 1000
+        if total <= 0:
+            return {"state": CD_STATE_IDLE, "remain_ms": 0}
+        remain = int(c.get("wall_cd_remain_ms") or 0)
+        st = str(c.get("wall_cd_state") or CD_STATE_IDLE)
+        if st == CD_STATE_DONE or remain <= 0 or st == CD_STATE_IDLE:
+            return {"state": CD_STATE_RUNNING, "remain_ms": total}
+        return {"state": CD_STATE_RUNNING, "remain_ms": max(1, remain)}
+
+    def resume_countdown(cfg, now=None):            # type: ignore[misc]
+        c = cfg or {}
+        total = int(c.get("wall_cd_minutes") or 0) * 60 * 1000
+        st = str(c.get("wall_cd_state") or CD_STATE_IDLE)
+        remain = int(c.get("wall_cd_remain_ms") or 0)
+        if not countdown_visible(c):
+            return {"state": CD_STATE_IDLE, "remain_ms": 0, "expired": False}
+        if st == CD_STATE_RUNNING:
+            saved = int(c.get("wall_cd_saved_at") or 0)
+            t = float(now if now is not None else time.time())
+            used = int(max(0.0, t - saved) * 1000) if saved > 0 else 0
+            remain = max(0, remain - used)
+            if remain <= 0:
+                return {"state": CD_STATE_DONE, "remain_ms": 0, "expired": True}
+            return {"state": CD_STATE_RUNNING, "remain_ms": remain, "expired": False}
+        if st == CD_STATE_PAUSED:
+            return {"state": CD_STATE_PAUSED,
+                    "remain_ms": max(1, min(total, remain)), "expired": False}
+        if st == CD_STATE_DONE:
+            return {"state": CD_STATE_DONE, "remain_ms": 0, "expired": False}
+        return {"state": CD_STATE_IDLE, "remain_ms": total, "expired": False}
+
     WALL_SETTING_KEYS_ = ("wall_ips", "wall_names", "wall_recent_n",
                           "wall_label_mode", "wall_show_lines",
                           "wall_hide_unknown", "wall_show_cnt",
@@ -585,6 +684,113 @@ def tile_label(code: str, size: QSize) -> QLabel:
     return lbl
 
 
+# ★ v2.9.56：可自动换行的流式布局（立牌区的「空位虚线框」要跟着窗口宽度折行）
+#   Qt 没有现成的 FlowLayout，QHBoxLayout 只会一直往右排、超出就被裁掉。
+#   这里实现 Qt 官方文档里那个经典 FlowLayout：按可用宽度逐行摆，行不够宽就换下一行。
+#   注意 heightForWidth 必须实现，否则父布局算不出折行后的高度，第二行会被压扁看不见。
+class FlowLayout(QLayout):
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 2):
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self):        # noqa: D401（Qt 要求：析构时清干净，否则可能留悬空 item）
+        while self._items:
+            self._items.pop()
+
+    def addItem(self, item) -> None:        # noqa: N802（Qt 的命名）
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index):                # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):                # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):          # noqa: N802
+        return Qt.Orientations(Qt.Orientation(0))
+
+    def hasHeightForWidth(self) -> bool:    # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:      # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:       # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:            # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:         # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        """按 rect 的宽度逐行摆；返回总高度（test_only=True 时只算不摆）"""
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + self._spacing
+            if next_x - self._spacing > eff.right() and line_h > 0:
+                x = eff.x()
+                y = y + line_h + self._spacing
+                next_x = x + hint.width() + self._spacing
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_h = max(line_h, hint.height())
+        return y + line_h - rect.y() + m.bottom()
+
+
+class SlotBox(QWidget):
+    """★ v2.9.56：立牌区的一个「空位」虚线小方框
+
+    用户 m09553：「立牌区增加小框框，更直观地知道牌的数量情况」
+    —— 已经选了的牌还是正常牌图，**还差几张就用这么多虚线框占位**，
+    这样一眼就能看出「13 张里选了 5 张，还差 8 张」。
+    """
+
+    def __init__(self, size: QSize, index: int, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size)
+        self._index = index
+        self.setToolTip("第 %d 张（还空着）" % (index + 1))
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, event) -> None:     # noqa: N802
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        # ★ 与网页版 `.tiles .ph` 保持同一观感：边框 #9aa8b8（原来是 #c8d2de，
+        #   在白底上太淡，实测截图里几乎看不出），加极浅底色 #f7f9fc。
+        pen = QPen(QColor("#9aa8b8"))
+        pen.setWidth(1)
+        pen.setStyle(Qt.DashLine)
+        p.setPen(pen)
+        p.setBrush(QColor("#f7f9fc"))
+        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 4, 4)
+        p.end()
+
+
 def clear_layout(layout) -> None:
     """安全清空布局（逐项摘下 + deleteLater，避免悬空指针）"""
     if layout is None:
@@ -628,9 +834,17 @@ class CountBadge(QLabel):
     默认 `kind="stand"`，所以 v2.9.18 之前按 `CountBadge(parent)` 建出来仍是红角标。
     """
 
-    def __init__(self, parent=None, kind: str = "stand"):
+    def __init__(self, parent=None, kind: str = "stand", color: str = "",
+                 text_color: str = ""):
         super().__init__(parent)
         self.kind = kind
+        # ★ v2.9.54：花牌用「每张一色」，不属于 BADGE_COLORS 那六类，
+        #   所以留一个颜色覆盖口；空字符串＝照旧按 kind 取色。
+        self.override_color = color
+        # ★ v2.9.55：文字色也要能覆盖 —— 花牌配色有浅有深，浅底必须配深字
+        #   （白字压在亮度 72% 的马卡龙底上对比度只有 2 出头，根本看不清）。
+        #   空字符串＝照旧按 kind 取（六类里只有「胡牌」用深字）。
+        self.override_text = text_color
         self.setAlignment(Qt.AlignCenter)
         # ★ v2.8.0：角标只是装饰，别拦住底下牌按钮的点击（也避免误触减牌）
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -640,9 +854,17 @@ class CountBadge(QLabel):
 
     # ---- 配色与文案
     def _color(self) -> str:
+        if self.override_color:
+            return self.override_color
         return BADGE_COLORS.get(self.kind, BADGE_COLORS["stand"])
 
     def _text_color(self) -> str:
+        # ★ v2.9.55：花牌角标的文字色由**配色方案**给（浅底深字 / 深底白字），
+        #   不能像 v2.9.54 那样一律白字 —— 那时 8 色都很深，现在有浅色方案了。
+        if self.override_text:
+            return self.override_text
+        if self.override_color:
+            return "#fff"          # 有覆盖色但没给文字色：按老规矩白字
         return "#333" if self.kind in BADGE_DARK_TEXT else "#fff"
 
     def _label(self) -> str:
@@ -740,12 +962,21 @@ class TileButton(QToolButton):
         self._apply_style()
 
     # ---- 多色角标（v2.9.18）
-    def _ensure_badge(self, kind: str) -> CountBadge:
+    def _ensure_badge(self, kind: str, color: str = "",
+                      text_color: str = "") -> CountBadge:
         b = self.badges.get(kind)
         if b is None:
-            b = CountBadge(self, kind)
+            b = CountBadge(self, kind, color, text_color)
             b.hide()
             self.badges[kind] = b
+        else:
+            # ★ v2.9.55：角标对象是复用的 —— 换配色方案时颜色必须跟着改，
+            #   只建新对象不管旧的会让「换了方案但按钮还是老颜色」。
+            changed = (b.override_color != color or b.override_text != text_color)
+            if changed:
+                b.override_color = color
+                b.override_text = text_color
+                b.apply_style()
         return b
 
     def set_badges(self, counts) -> None:
@@ -787,6 +1018,46 @@ class TileButton(QToolButton):
             "QToolButton[selected=\"true\"]{background:#dceaff;"
             "border:2px solid #2f7ff0;}")
 
+    # ---- 花牌角标（★ v2.9.54；★ v2.9.55 支持切换配色方案）
+    _flower_colors = None          # 类属性兜底；花牌按钮建立时会设成当前方案的 dict
+    _flower_text = ""              # 该方案的文字色（浅底深字 / 深底白字）
+
+    def set_flower_colors(self, colors=None, text=None) -> None:
+        """换这套花牌按钮用的 8 色 + 文字色（None = 回到全局默认方案）
+
+        换完立刻重画一次角标：已经建出来的 `CountBadge` 对象会走
+        `_ensure_badge()` 的「复用分支」把颜色改掉。
+        """
+        self._flower_colors = dict(colors) if colors else None
+        self._flower_text = str(text or "") if colors else ""
+        self.set_flower_badge(self._count)
+
+    def set_flower_badge(self, n: int) -> None:
+        """花牌专用角标：每张花牌一个自己的颜色（见 mahjong_core.FLOWER_BADGE_COLORS）。
+
+        与 `set_badges()` 分开的原因：那套是「一张牌可能同时当立牌/碰/胡牌……」，
+        按六类取色、可能一张牌挂好几个圆点；花牌则是「每张一种颜色、
+        永远只有一个角标」，且 n 为 0 时完全不显示。
+        """
+        cols = self._flower_colors if self._flower_colors else flower_badge_colors()
+        txt = self._flower_text if self._flower_text else flower_badge_text()
+        bg = cols.get(self.code, "")
+        if not bg or n <= 0:
+            # 未选中：把已有的隐掉（不建空壳子，保持与牌池「有才显示」同口径）
+            for b in list(self.badges.values()):
+                b.hide()
+            self._count = 0
+            self.set_selected(False)
+            return
+        b = self._ensure_badge("flower", color=bg, text_color=txt)
+        b.resize_badge(BADGE_SIZES[1])
+        b.setText(str(n))
+        b.move(max(0, self.width() - 1 - BADGE_SIZES[1]), 1)
+        b.show()
+        b.raise_()
+        self._count = n
+        self.set_selected(True)
+
     def set_count(self, n: int) -> None:
         """只设「立牌」张数（老接口，等价于 set_badges({"stand": n})）"""
         self.set_badges({"stand": n} if n > 0 else {})
@@ -815,29 +1086,45 @@ class TileRow(QWidget):
     clicked = Signal(object)
 
     def __init__(self, size: QSize = HAND_SIZE, empty_text: str = "",
-                 parent=None, clickable: bool = False):
+                 parent=None, clickable: bool = False, wrap: bool = False):
         super().__init__(parent)
         self._size = size
         self._empty_text = empty_text
         self._clickable = clickable
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(2, 2, 2, 2)
-        self._layout.setSpacing(2)
+        # ★ v2.9.56：wrap=True 用 FlowLayout —— 窗口窄了就自动换行（立牌区用）
+        self._wrap = wrap
+        if wrap:
+            self._layout = FlowLayout(self, margin=2, spacing=2)
+        else:
+            self._layout = QHBoxLayout(self)
+            self._layout.setContentsMargins(2, 2, 2, 2)
+            self._layout.setSpacing(2)
         self.set_tiles([])
 
-    def set_tiles(self, codes: List[str], payloads=None, tip: str = "") -> None:
+    def set_tiles(self, codes: List[str], payloads=None, tip: str = "",
+                  slots: int = 0) -> None:
         """codes = 要显示的牌串（可含 GAP / BACK_TILE）；
-        payloads 与 codes 等长，值为 None 的那张不可点（如副露之间的间隔）。"""
+        payloads 与 codes 等长，值为 None 的那张不可点（如副露之间的间隔）。
+
+        ★ v2.9.56：`slots>0` 时在牌后面补这么多个**空位虚线框**（立牌区用，
+        让用户一眼看出「还差几张」）。空位框只是占位，不响应点击。
+        """
         clear_layout(self._layout)
         if not codes:
-            if self._empty_text:
+            if self._empty_text and slots <= 0:
                 lbl = QLabel(self._empty_text)
                 lbl.setStyleSheet("color:#9aa3ae;")
                 self._layout.addWidget(lbl)
         else:
             for i, c in enumerate(codes):
                 if c == GAP:
-                    self._layout.addSpacing(10)
+                    if self._wrap:
+                        # FlowLayout 没有 addSpacing，用一个固定宽的空 widget 代替
+                        sp = QWidget()
+                        sp.setFixedWidth(10)
+                        self._layout.addWidget(sp)
+                    else:
+                        self._layout.addSpacing(10)
                     continue
                 pay = payloads[i] if (payloads and i < len(payloads)) else None
                 if self._clickable and pay is not None:
@@ -846,7 +1133,12 @@ class TileRow(QWidget):
                     self._layout.addWidget(item)
                 else:
                     self._layout.addWidget(tile_label(c, self._size))
-        self._layout.addStretch(1)
+        for k in range(max(0, int(slots))):
+            self._layout.addWidget(SlotBox(self._size, len(codes) + k))
+        if not self._wrap:
+            self._layout.addStretch(1)
+        else:
+            self.updateGeometry()
 
 
 # ------------------------------------------------------------------ 帮助文本
@@ -1141,6 +1433,10 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(self._tab_general(), "读番")
         self.tabs.addTab(self._tab_statcols(), "统计列")
         self.tabs.addTab(self._tab_web(), "Web 版")
+        # ★ v2.9.58：倒计时原来只能在「大屏看板」底栏上操作，用户反映
+        #   「每次都要打开大屏看板才能设置，很不友好」→ 这里给一份完整入口。
+        #   看板底栏那排**保留**（用户已确认），两处操作同一份状态，不会各走一套。
+        self.tabs.addTab(self._tab_timer(), "⏱ 计时")
         self.tabs.addTab(self._tab_advanced(), "高级")
         foot = QHBoxLayout()
         self.lbl_foot = QLabel("设置会实时保存，改动立刻生效。")
@@ -1249,7 +1545,7 @@ class SettingsDialog(QDialog):
         self.cmb_voice = QComboBox()
         self.cmb_voice.setToolTip(
             "读番用哪一套录音：《%s》下**每个子目录就是一套**（目录名＝语音包名，\n"
-            "如「鲸宝」「女声」），默认用「%s」。\n"
+            "如「晓辰」「女声」「鲸宝」），默认用「%s」。\n"
             "· 桌面版：立刻改用这一套；\n"
             "· Web 版：页面上「语音：」下拉的默认值改成这一套（刷新页面即生效），\n"
             "  手机上自己选过就只影响那台手机。" % (VOICE_DIR_NAME, VOICE_SET_DEFAULT))
@@ -1260,6 +1556,23 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.lbl_voice)
         self._fill_voice_options()
         self.cmb_voice.currentIndexChanged.connect(self._on_voice_changed)
+        # ★ v2.9.55：花牌角标的配色方案 —— 8 张花牌各一个颜色，这里换整套
+        rowf = QHBoxLayout()
+        rowf.addWidget(QLabel("花牌角标配色："))
+        self.cmb_flower_pal = QComboBox()
+        self.cmb_flower_pal.setToolTip(
+            "选中的花牌右上角会显示一个带颜色的角标（数字是已选张数）。\n"
+            "8 张花牌固定 8 个**不同**颜色，颜色只用来「一眼认出是哪张」。\n"
+            "· 桌面版：选完立刻重画 8 个按钮；\n"
+            "· Web 版：刷新页面后跟着变（改一次所有设备统一生效）。\n"
+            "默认「马卡龙·粉嫩」：低饱和糖果色，8 色色相在色环上等分、明暗一致。")
+        rowf.addWidget(self.cmb_flower_pal)
+        rowf.addStretch(1)
+        lay.addLayout(rowf)
+        self.lbl_flower_pal = self._note("")
+        lay.addWidget(self.lbl_flower_pal)
+        self._fill_flower_pal_options()
+        self.cmb_flower_pal.currentIndexChanged.connect(self._on_flower_pal_changed)
         lay.addWidget(self._note(
             "音频用的是程序目录《%s》里现成的录音片段（<b>文件名就是它读的那个词</b>："
             "<code>一.mp3</code>、<code>二十.mp3</code>、<code>一百.mp3</code>…）。<br>"
@@ -1282,6 +1595,46 @@ class SettingsDialog(QDialog):
             "这些是<b>每一手牌</b>的选项，仍在主界面的「算番」页上直接点（不在这里）。"))
         lay.addStretch(1)
         return page
+
+    # ---- ★ v2.9.55：花牌角标配色方案
+    def _fill_flower_pal_options(self) -> None:
+        """把 mahjong_core 里所有方案填进下拉，并选中当前那个"""
+        cur = flower_badge_palette_of(getattr(self.win, "flower_badge_palette", None))
+        self.cmb_flower_pal.blockSignals(True)
+        self.cmb_flower_pal.clear()
+        for pid in flower_badge_palette_ids():
+            self.cmb_flower_pal.addItem(flower_badge_palette_name(pid), pid)
+        idx = self.cmb_flower_pal.findData(cur)
+        if idx >= 0:
+            self.cmb_flower_pal.setCurrentIndex(idx)
+        self.cmb_flower_pal.blockSignals(False)
+        self._refresh_flower_pal_hint()
+
+    def _refresh_flower_pal_hint(self) -> None:
+        """提示行：方案名 + 那句人话说明 + 8 个色值（方便想抄色的人）"""
+        pid = self.cmb_flower_pal.currentData()
+        if pid is None:
+            pid = flower_badge_palette_of(getattr(self.win, "flower_badge_palette", None))
+        cols = list(flower_badge_colors(pid).values())
+        sw = " ".join('<span style="background:%s;color:%s;padding:1px 5px;'
+                      'border-radius:4px;">&nbsp;&nbsp;</span>' % (c, flower_badge_text(pid))
+                      for c in cols[:4])
+        sw2 = " ".join('<span style="background:%s;color:%s;padding:1px 5px;'
+                       'border-radius:4px;">&nbsp;&nbsp;</span>' % (c, flower_badge_text(pid))
+                       for c in cols[4:])
+        pal = getattr(self.win, "flower_badge_palette", None)
+        now = flower_badge_palette_of(pal)
+        mark = "" if pid == now else "（改完立刻生效）"
+        self.lbl_flower_pal.setText(
+            "%s %s<br>当前：<b>%s</b>%s<br>色值：%s<br>　　　%s"
+            % (sw, sw2, flower_badge_palette_name(pid), mark,
+               " ".join(cols[:4]), " ".join(cols[4:])))
+
+    def _on_flower_pal_changed(self, _idx: int = -1) -> None:
+        pid = self.cmb_flower_pal.currentData()
+        if pid:
+            self.win._set_flower_badge_palette(pid)      # noqa: SLF001
+        self._refresh_flower_pal_hint()
 
     # ---- 统计列（★ v2.9.11：从「通用」拆出来单独一页 —— 两个列组 + 说明太长，撑爆窗口）
     def _tab_statcols(self) -> QWidget:
@@ -1591,6 +1944,47 @@ class SettingsDialog(QDialog):
             w.api_token or "（未设置 → 不需要口令）", w._anon_text(), w._web_show_text())
         self.lbl_web_state.setText(text)
 
+    # ---- ⏱ 计时（★ v2.9.58）
+    def _tab_timer(self) -> QWidget:
+        """倒计时操作页：时长 / 开始 / 暂停 / 重置 / 大字读数 / 字号 / 提示音
+
+        为什么单独一个模块（mahjong_settings_timer.py）
+            本文件已经 6000 行，再塞两百行界面代码只会更难维护；
+            那一页自成一体（界面 + 250ms 刷新 + 双模式取状态），拆出去更清楚。
+
+        为什么这里用 try/except 包一层
+            那个模块导入失败（比如文件被误删、语法出错）不该让**整个设置窗口**
+            打不开 —— 用户还想改读番选项、Web 版开关。降级成一个说明页即可。
+        """
+        try:
+            from mahjong_settings_timer import CountdownSettingsPage
+        except Exception as exc:            # noqa: BLE001
+            page = QWidget()
+            lay = QVBoxLayout(page)
+            lay.addWidget(self._title("⏱ 计时"))
+            lay.addWidget(self._note(
+                "这一页没能加载：<b>%s</b><br><br>"
+                "倒计时本身不受影响 —— 仍然可以在「大屏看板」底栏上操作。"
+                "<br>要恢复这一页，检查程序目录里的 "
+                "<code>mahjong_settings_timer.py</code> 是否还在。" % (exc,)))
+            lay.addStretch(1)
+            self.page_timer = None
+            return page
+
+        page = CountdownSettingsPage(self.win, self)
+        self.page_timer = page            # 关窗口时要调 finalize()，不能让它被回收
+        return page
+
+    def finalize_timer(self) -> None:
+        """设置窗口关闭前调用：把「此刻还剩多少」定死落盘（详见页面模块 finalize）"""
+        p = getattr(self, "page_timer", None)
+        if p is None:
+            return
+        try:
+            p.finalize()
+        except Exception:                   # noqa: BLE001  关窗口时绝不能因为收尾抛错
+            pass
+
     # ---- 高级
     def _tab_advanced(self) -> QWidget:
         page = QWidget()
@@ -1670,6 +2064,7 @@ class MahjongFanWindow(QMainWindow):
         self.candidates: List[Tuple[int, object]] = []
         self._loading = True
         self._adjusting_width = False      # ★ v2.9.22：正在按页调宽（此时不记手动宽度）
+        self._width_from_max = False       # ★ v2.9.56：刚从最大化/全屏还原（这次 resize 不记）
         self._global_settings: dict = load_settings()
         # ★ v2.9.0 读番：念「合计 N 番」用的播放器 + 记录（同一个番数不重复念）
         self.voice = VoicePlayer() if VoicePlayer else None
@@ -1679,6 +2074,16 @@ class MahjongFanWindow(QMainWindow):
         self.speak_default = bool(self._global_settings.get("speak_default", SPEAK_DEFAULT))
         # ★ v2.9.3：读番用哪一套录音（《数字》下的子目录名；桌面端与 Web 端默认值都看它）
         self.voice_set = str(self._global_settings.get("voice_set") or VOICE_SET)
+        # ★ v2.9.60：启动后台把读番的 PCM 缓存和音频设备预热好，免得第一次读番
+        #   卡一下（缓存 14 段约需数秒，只在后台做，不挡界面；失败就退回 MCI）
+        if warm_voice_cache is not None:
+            try:
+                warm_voice_cache(app_dir(), self.voice_set, blocking=False)
+            except Exception:       # noqa: BLE001
+                pass
+        # ★ v2.9.55：花牌角标配色方案（老设置没有这个键 → 默认马卡龙；写错也回落默认）
+        self.flower_badge_palette = flower_badge_palette_of(
+            self._global_settings.get("flower_badge_palette"))
         # ★ v2.9.7：统计面板显示哪几列（桌面端统计窗口用；同时作为 Web 端的默认值）
         # ★ v2.9.24：只规整、不补新列。旧写法走 *_new_merged_，会把用户主动勾掉的列
         #   （nick/os/browser/dev…）在重启后又补回来，等于设置存不住。真正的老设置没有
@@ -1941,8 +2346,12 @@ class MahjongFanWindow(QMainWindow):
         flower_row.addWidget(lbl_flower)
         # ★ 8 个花牌按钮（S1~S4 = 春夏秋冬，P1~P4 = 梅兰竹菊）：点一下选/取消
         self.btn_flowers: Dict[str, TileButton] = {}
+        # ★ v2.9.55：8 个按钮各自记住「用哪套配色」（设置里换方案后统一重设）
+        _fb_cols = flower_badge_colors(self.flower_badge_palette)
+        _fb_txt = flower_badge_text(self.flower_badge_palette)
         for code in FLOWER_CODES:
             btn = TileButton(code, FLOWER_SIZE)
+            btn.set_flower_colors(_fb_cols, _fb_txt)
             btn.leftClicked.connect(self.on_flower_clicked)
             self.btn_flowers[code] = btn
             flower_row.addWidget(btn)
@@ -1976,7 +2385,9 @@ class MahjongFanWindow(QMainWindow):
         self.lbl_melds_title.setFixedWidth(52)
         self.lbl_melds_title.setStyleSheet("color:#6b7684;font-weight:bold;")
         mrow.addWidget(self.lbl_melds_title, 0, Qt.AlignTop)
-        self.row_melds = TileRow(HAND_SIZE, "（暂无吃碰杠）", clickable=True)
+        # ★ v2.9.57：占位文字全部删掉（用户 m10320「首先这些字可以删除了」）——
+        #   副露空着就空着，左边已有「副露」标签，不再塞灰字。
+        self.row_melds = TileRow(HAND_SIZE, "", clickable=True)
         self.row_melds.clicked.connect(self.on_meld_row_clicked)
         mrow.addWidget(self.row_melds, 1)
         hb.addLayout(mrow)
@@ -1987,7 +2398,12 @@ class MahjongFanWindow(QMainWindow):
         self.lbl_hand_title.setFixedWidth(52)
         self.lbl_hand_title.setStyleSheet("color:#6b7684;font-weight:bold;")
         crow.addWidget(self.lbl_hand_title, 0, Qt.AlignTop)
-        self.row_hand = TileRow(HAND_SIZE, "（请在牌选择区点牌）", clickable=True)
+        # ★ v2.9.56：立牌行改用可折行的 FlowLayout —— 窗口窄了自动换行，
+        #   还差几张就用几个虚线空位框占位（用户提的「增加小框框，更直观知道牌的数量」）
+        # ★ v2.9.57：不再显示「（请在牌选择区点牌）」—— 空着就是一排虚线空位框，
+        #   本身就是最好的提示（用户 m10320 要求删掉这些占位文字）。
+        self.row_hand = TileRow(HAND_SIZE, "",
+                                clickable=True, wrap=True)
         self.row_hand.clicked.connect(self.on_hand_row_clicked)
         crow.addWidget(self.row_hand, 1)
         hb.addLayout(crow)
@@ -1998,24 +2414,16 @@ class MahjongFanWindow(QMainWindow):
         lbl_win.setFixedWidth(52)
         lbl_win.setStyleSheet("color:#6b7684;font-weight:bold;")
         wrow.addWidget(lbl_win, 0, Qt.AlignTop)
-        self.row_win = TileRow(HAND_SIZE, "（未指定，选满 13 张后自动提示）",
-                               clickable=True)
+        # ★ v2.9.57：占位文字「（未指定，选满 13 张后自动提示）」已删（用户 m10320）；
+        #   和张这一行同样用虚线空位框占 1 格，跟立牌连起来正好 14 格。
+        self.row_win = TileRow(HAND_SIZE, "", clickable=True, wrap=True)
         self.row_win.clicked.connect(self.on_win_row_clicked)
         wrow.addWidget(self.row_win, 1)
         hb.addLayout(wrow)
 
-        # ★ 花牌行（点上方「花牌」里的 8 张图选/取消）
-        flrow = QHBoxLayout()
-        flrow.setSpacing(6)
-        self.lbl_flower_title = QLabel("花牌")
-        self.lbl_flower_title.setFixedWidth(52)
-        self.lbl_flower_title.setStyleSheet("color:#6b7684;font-weight:bold;")
-        flrow.addWidget(self.lbl_flower_title, 0, Qt.AlignTop)
-        self.row_flowers = TileRow(HAND_SIZE, "（未选花牌，点上方 8 张小图即可）",
-                                   clickable=True)
-        self.row_flowers.clicked.connect(self.on_flower_row_clicked)
-        flrow.addWidget(self.row_flowers, 1)
-        hb.addLayout(flrow)
+        # ★ v2.9.54：这里原本还有一行「花牌」小图，与上方选项区第 4 行重复，
+        #   用户 m08607「删除 和牌下面一行的花牌，因为上面已经选择，不需要
+        #   重复显示」—— 已删除。取消已选花牌：再点上方那张小图。
 
         self.lbl_hint = QLabel("")
         self.lbl_hint.setWordWrap(True)
@@ -3254,6 +3662,9 @@ class MahjongFanWindow(QMainWindow):
         try:
             dlg.exec()
         finally:
+            # ★ v2.9.58：关窗口前先把倒计时的「此刻剩余」定死落盘，
+            #   否则内存里那个 monotonic 锚点一丢，下次打开就不知道走过多久了。
+            dlg.finalize_timer()
             self._settings_dlg = None
         return dlg
 
@@ -3325,6 +3736,41 @@ class MahjongFanWindow(QMainWindow):
             b3.setText("明细表列 ▾（%d）" % len(self.detail_cols))
         self._autosave_settings()
 
+    # ---- ★ v2.9.55：花牌角标配色方案（桌面端设置里改）
+    def _set_flower_badge_palette(self, pid) -> None:
+        """换花牌角标的配色方案 —— 桌面 8 个按钮立刻重画，Web 版刷新页面后跟着变
+
+        与 `_set_stats_cols` 同一套路：改内存 → 同步已开启的 Web 服务 → 落盘。
+        """
+        key = flower_badge_palette_of(pid)
+        if key == getattr(self, "flower_badge_palette", ""):
+            # 没变就不折腾（避免设置页初始化时反复触发）
+            cols = flower_badge_colors(key)
+            txt = flower_badge_text(key)
+            for btn in getattr(self, "btn_flowers", {}).values():
+                btn.set_flower_colors(cols, txt)
+            return
+        self.flower_badge_palette = key
+        cols = flower_badge_colors(key)
+        txt = flower_badge_text(key)
+        for btn in getattr(self, "btn_flowers", {}).values():
+            try:
+                btn.set_flower_colors(cols, txt)
+            except RuntimeError:       # 已经销毁
+                pass
+        srv = getattr(self, "api_server", None)
+        if srv is not None:
+            try:                       # 服务已开着：直接改它的默认值，不用重启
+                srv.flower_badge_palette = key
+            except Exception:          # noqa: BLE001
+                pass
+        self._refresh_all()
+        self._autosave_settings()
+
+    def _flower_badge_palette_name(self) -> str:
+        """当前方案的中文名（设置页与提示文字用）"""
+        return flower_badge_palette_name(getattr(self, "flower_badge_palette", None))
+
     # ---- ★ v2.9.27：同一手牌只留一条（桌面端设置里改，两端共用）
     def _apply_merge_policy(self) -> None:
         """把 self.same_hand_merge 灌进统计库（库在就设，不在就跳过）
@@ -3394,6 +3840,12 @@ class MahjongFanWindow(QMainWindow):
                  if count_voice_clips else 0) or 0
         except Exception:       # noqa: BLE001
             vdir, n = "", 0
+        # ★ v2.9.60：换了包就后台把这个新包的 PCM 缓存预热好，第一次用新声音不卡
+        if warm_voice_cache is not None:
+            try:
+                warm_voice_cache(app_dir(), self.voice_set, blocking=False)
+            except Exception:       # noqa: BLE001
+                pass
         if self._settings_dlg is not None:
             self._settings_dlg.refresh_voice_state()
         self.statusBar().showMessage(
@@ -3473,10 +3925,42 @@ class MahjongFanWindow(QMainWindow):
         finally:
             self._adjusting_width = False
 
+    def _reapply_page_width(self, idx: int) -> None:
+        """★ v2.9.56：延迟重排落点（由 resizeEvent 里 singleShot(120) 调）
+
+        为什么要单独一层：singleShot 的回调可能在窗口已经销毁 / 正在关闭之后才跑，
+        那时再 resize 会以 0xC0000005（访问冲突）崩掉。C++ 对象没了就没得救，
+        所以这里先用 shiboken 判活，再判窗口还在不在屏幕上。
+        """
+        try:
+            import shiboken6
+            if not shiboken6.isValid(self):
+                return
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_loading", True):
+                return
+            if not self.isVisible():
+                return
+            self._apply_page_width(idx)
+        except RuntimeError:
+            # 底层 C++ 对象已销毁
+            return
+
     def resizeEvent(self, event) -> None:       # noqa: N802（Qt 的命名）
         """★ v2.9.22：用户手动拉宽窗口时，记住当前页的宽度（切回这页就用这个宽度）
 
         自己按页调宽时（_adjusting_width=True）不记 —— 否则预设值会被写死成"手动值"。
+
+        ★ v2.9.56 修：最大化 / 全屏期间切页不算「手动拉宽」。
+        旧逻辑只判「当前是否最大化」就 return，于是 —— 最大化时切到别的页（此时
+        _apply_page_width 因 isMaximized() 也直接 return，页宽不会改），再点还原，
+        resizeEvent 会拿着**还原出来的那个宽度**、以**当前页**的身份记一笔。
+        实测：680（算番）→ 切统计 1180 → 最大化 → 最大化期间切回算番 → 还原，
+        结果 page_widths['0'] = 1180，下次启动算番页就按统计页的宽度开。
+        现在改成：最大化 / 全屏状态下发生的一切尺寸变化都先标记 _width_from_max，
+        紧接着的那次「由最大化还原」的 resizeEvent 直接丢弃，不记。
         """
         super().resizeEvent(event)
         if getattr(self, "_adjusting_width", False):
@@ -3484,6 +3968,21 @@ class MahjongFanWindow(QMainWindow):
         if getattr(self, "_loading", True) or not self.isVisible():
             return
         if self.isMaximized() or self.isFullScreen():
+            # 最大化 / 全屏里发生的尺寸变化不算手动值，但要记住「下一次还原是它的尾巴」
+            self._width_from_max = True
+            return
+        if getattr(self, "_width_from_max", False):
+            # 这次 resize 是从最大化 / 全屏还原出来的 —— 宽度不是用户手动拉的，丢掉；
+            # 并且马上按「当前页」的应得宽度重排一次（还原出来的宽度可能属于别的页，
+            # 用户看到的就是「选着算番、宽度却是统计的」——那就是 v2.9.56 修的 bug）。
+            # 这次 resize 是从最大化 / 全屏还原出来的 —— 宽度不是用户手动拉的，
+            # 一律丢弃、不记。★ 这里**不能**顺手 resize：实测只要有 resize 落在
+            # 还原过程里（不管是当场还是 singleShot 延后），都会以
+            # 0xC0000005（访问冲突）崩掉。所以只丢不排。
+            # 视觉上「还原后停留在别人页的宽度」由用户下一次切页自然纠正
+            # （切页走 _goto_page → _apply_page_width）；真正要修的是**别再记错**，
+            # 否则下次启动算番页还会按统计页的宽度开。
+            self._width_from_max = False
             return
         stack = getattr(self, "stack", None)
         if stack is None:
@@ -3557,7 +4056,10 @@ class MahjongFanWindow(QMainWindow):
                          detail_cols=list(self.detail_cols),
                          # ★ v2.9.35：大屏看板网页版（/wall）用的配置快照 ——
                          #   配色 / 分档 / 描边 / 最近几手 / 上墙 IP，与桌面看板同一份
-                         wall_cfg=dict(self.wall_cfg or {}))
+                         wall_cfg=dict(self.wall_cfg or {}),
+                         # ★ v2.9.55：花牌角标配色方案 → 网页版 8 个角标用它
+                         flower_badge_palette=str(
+                             self.flower_badge_palette or ""))
         try:
             url = srv.start()
         except Exception as exc:       # noqa: BLE001
@@ -3773,6 +4275,8 @@ class MahjongFanWindow(QMainWindow):
             "speak": bool(self.cb_speak.isChecked()),      # ★ v2.9.0 读番（当前开关）
             "speak_default": bool(self.speak_default),     # ★ v2.9.1 默认开启自动读番
             "voice_set": str(self.voice_set),              # ★ v2.9.3 读番语音包
+            # ★ v2.9.55 花牌角标的配色方案 id（见 mahjong_core.FLOWER_BADGE_PALETTES）
+            "flower_badge_palette": str(self.flower_badge_palette),
             "stats_cols": list(self.stats_cols),           # ★ v2.9.7 统计面板显示哪几列
             "detail_cols": list(self.detail_cols),         # ★ v2.9.10 逐手明细显示哪几列
             "rec_cols": list(self.rec_cols),               # ★ v2.9.22 统计页「最近记录」显示哪几列
@@ -3829,6 +4333,11 @@ class MahjongFanWindow(QMainWindow):
         # ★ v2.9.3：读番语音包 —— 老设置（没有这个键）就用默认那套「女声」
         #   （名字对应的目录被删了也不用管：resolve_voice_dir() 会自动回退，不会没声音）
         self.voice_set = str(s.get("voice_set") or VOICE_SET)
+        # ★ v2.9.55：花牌角标配色方案（老设置没有 → 默认马卡龙；写错回落默认）
+        #   注意这里**不调** _set_flower_badge_palette()，否则会触发 _refresh_all + 落盘
+        #   形成递归；单赋值即可，按钮颜色在下面刷一次
+        self.flower_badge_palette = flower_badge_palette_of(
+            s.get("flower_badge_palette"))
         # ★ v2.9.7：统计面板显示哪几列（老设置没有这个键 → 桌面端默认全列）
         # ★ v2.9.24：只规整、不补新列（补新列会把用户删掉的列又勾回来）
         self.stats_cols = list(stats_cols_normalize_(s.get("stats_cols"),
@@ -3863,6 +4372,14 @@ class MahjongFanWindow(QMainWindow):
                     self.page_widths[str(_k)] = int(_v)
                 except Exception:      # noqa: BLE001
                     pass
+        # ★ v2.9.55：配色方案跟着设置一起应用（8 个花牌按钮按新方案重画）
+        _fb_cols = flower_badge_colors(self.flower_badge_palette)
+        _fb_txt = flower_badge_text(self.flower_badge_palette)
+        for _btn in getattr(self, "btn_flowers", {}).values():
+            try:
+                _btn.set_flower_colors(_fb_cols, _fb_txt)
+            except RuntimeError:       # 已经销毁
+                pass
         for w in (self.cb_tsumo, self.cb_last_tile,
                   self.cb_special_a, self.cb_special_b, self.cb_speak):
             w.blockSignals(False)
@@ -4057,7 +4574,9 @@ class MahjongFanWindow(QMainWindow):
         if not paths:
             return False
         self._last_spoken = int(total)
-        return bool(self.voice.play(paths))
+        # ★ v2.9.60：把语音包目录一起传进去，走 PCM 缓存 + 单流混音播放
+        #   （段间间隔＝气口参数.md 的约 180 ms，不再是每段白等数秒）
+        return bool(self.voice.play(paths, voice_dir=str(info.get("dir") or "") or None))
 
     def on_speak_clicked(self) -> None:
         """点结果区「🔊 读番」：把当前总番念一遍"""
@@ -4199,10 +4718,9 @@ class MahjongFanWindow(QMainWindow):
         self.statusBar().showMessage(
             "已撤销%s %s（点错了可以重新选）" % (kind, name_of(m.tiles[0])), 2500)
 
-    def on_flower_row_clicked(self, code) -> None:
-        """点「花牌」行的一张＝取消这张花牌"""
-        if isinstance(code, str) and code in self.flowers:
-            self.on_flower_clicked(code)
+    # ★ v2.9.54：原本还有一个「点已选牌区花牌行取消」的回调，已随那行一并删除
+    #   （那个行不再存在）。取消已选花牌的入口只剩上方 8 张小图，
+    #   那里走的是 `on_flower_clicked()`。
 
     def on_tile_clicked(self, code: str) -> None:
         tid = tile_of(code)
@@ -4302,20 +4820,27 @@ class MahjongFanWindow(QMainWindow):
                                  "点一下撤销这一组副露")
         # 立牌（★ 点某一张＝减一张，不用右键）
         hand_codes = [code_of(t) for t in self._concealed_list()]
+        # ★ v2.9.56：还差几张就补几个虚线空位框（用户要的「小框框，直观知道牌的数量」）
+        _need = self._need_concealed()
+        _slots = max(0, _need - len(hand_codes))
         self.row_hand.set_tiles(hand_codes, list(hand_codes),
-                                "点一下减一张（等于右键）")
+                                "点一下减一张（等于右键）", slots=_slots)
         # 和张（★ 点一下＝取消和张）
+        # ★ v2.9.57：没指定和张时留 **1 个虚线空位框**（不是空白，也不是文字）。
+        #   立牌区最多 13 格 + 和张 1 格 ＝ 14 格，正好是一手完整牌；
+        #   用户 m10320：「图3 的应该是 14 个，不是 13 个，还少一个，就是和牌那里少了一个」。
         if self.win_tile is not None:
             wcode = code_of(self.win_tile)
             self.row_win.set_tiles([wcode], [wcode], "点一下取消和张")
         else:
-            self.row_win.set_tiles([])
+            self.row_win.set_tiles([], slots=1)
         # 花牌（点上方 8 张小图选/取消）
+        # ★ v2.9.54：角标显示已选张数，每张花牌一个自己的颜色（未选不显示）。
+        #   `set_flower_badge()` 里面已经会同步 set_selected，不用再调一遍。
         for code, btn in self.btn_flowers.items():
-            btn.set_selected(code in self.flowers)
+            n = 1 if code in self.flowers else 0
+            btn.set_flower_badge(n)
         self.lbl_flower_count.setText("%d 张" % len(self.flowers))
-        self.row_flowers.set_tiles(list(self.flowers), list(self.flowers),
-                                   "点一下取消这张花牌")
         self._update_wait_area()
         self._update_result()
 

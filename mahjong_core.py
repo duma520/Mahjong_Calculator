@@ -46,7 +46,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 #   偏偏不报自己是哪个版本 —— 用户拿 exe 来问「我这是不是最新的」，答不上来。
 #   这个常量只描述「引擎这一层的版本」，与主程序 __version__ 保持一致；
 #   主程序那边有 __version__，引擎这边没有，所以单独立一个。
-APP_VERSION = "2.9.53"
+APP_VERSION = "2.9.60"
 
 # ---------------------------------------------------------------- 牌编码
 
@@ -183,6 +183,137 @@ BADGE_TEXTS: Dict[str, str] = {
 
 # 金色底配白字看不清 ⇒ 这几类改用深色字（其余用白字）
 BADGE_DARK_TEXT: Tuple[str, ...] = ("win",)
+
+# ★ v2.9.54：**花牌专属角标** —— 8 张花牌各一个颜色，一眼认出是哪张。
+#   角标里的数字是「已选张数」：花牌每张只能选一次，所以选中的必然显示 1；
+#   没选的花牌不显示角标（与牌池角标「有才显示」的口径一致）。
+#   与上面 BADGE_* 分开是为了不污染牌池的六类语义（立牌/暗杠/明杠/碰/吃/胡牌）——
+#   花牌不在牌池里，混进 BADGE_ORDER 会让牌池多出一类圆点。
+#   桌面版与 Web 版**共用这一份定义**（Web 端由 mahjong_api 注入 JS），改颜色只改这里。
+#
+#   ★ v2.9.55：做成**可选的配色方案**（设置 → 花牌角标），默认用「马卡龙 L72」。
+#   用户原话：「是否可以在设置里面保留这几个配色方案，然后默认是B的配色方案？」
+#   每套方案的 8 个颜色都是**色相在 HSL 色环上等分**（每 45° 一个）算出来的，
+#   只用「饱和度 + 亮度」两个旋钮调浓淡 —— 这样 8 个色的明暗完全一致，
+#   不会出现某一张特别抢眼、某一张看不见。
+#
+#   ★ 浅色底色必须配深字、深色底配白字：这两组不是审美选择，是对比度算出来的。
+#     白字在亮度 80% 的底色上对比度只有 2 出头（几乎看不见），所以浅色方案一律 #333333。
+#     下面每套方案的注释里都写了实测最小色差（ΔE，可分辨线约 12）与最小对比度（WCAG AA 要 4.5）。
+
+def _hsl8(sat: float, light: float) -> Tuple[str, ...]:
+    """8 个色相在 HSL 色环上等分（0/45/…/315°），统一饱和度与亮度 → 8 个十六进制色"""
+    out: List[str] = []
+    for i in range(8):
+        h = i / 8.0
+        # HSL → RGB（标准公式，h/s/l 都是 0~1）
+        def _hue(p: float, q: float, t: float) -> float:
+            if t < 0.0:
+                t += 1.0
+            if t > 1.0:
+                t -= 1.0
+            if t < 1.0 / 6.0:
+                return p + (q - p) * 6.0 * t
+            if t < 1.0 / 2.0:
+                return q
+            if t < 2.0 / 3.0:
+                return p + (q - p) * (2.0 / 3.0 - t) * 6.0
+            return p
+        if sat == 0.0:
+            r = g = b = light
+        else:
+            q = light * (1.0 + sat) if light < 0.5 else light + sat - light * sat
+            p = 2.0 * light - q
+            r = _hue(p, q, h + 1.0 / 3.0)
+            g = _hue(p, q, h)
+            b = _hue(p, q, h - 1.0 / 3.0)
+        out.append("#%02X%02X%02X" % (int(round(r * 255)), int(round(g * 255)),
+                                      int(round(b * 255))))
+    return tuple(out)
+
+
+# 花牌 8 张的顺序（与 FLOWER_CODES / Web 端 FLOWER 数组一致）
+FLOWER_BADGE_ORDER: Tuple[str, ...] = ("S1", "S2", "S3", "S4", "P1", "P2", "P3", "P4")
+
+# 每套方案：颜色 8 个（按 FLOWER_BADGE_ORDER 顺序）+ 文字色 + 一句人话说明
+#   ★ 顺序即设置下拉里的顺序；id 一旦发布就不要改（会存进设置文件）
+FLOWER_BADGE_PALETTES: Dict[str, Dict[str, object]] = {
+    # ---- 马卡龙系（低饱和高亮度）
+    "macaron": {
+        "name": "马卡龙·粉嫩（默认）",
+        "colors": _hsl8(0.60, 0.72),
+        "text": "#333333",
+        "note": "S60 L72。柔和的糖果色，ΔE 17.7、深字对比度 4.78（刚过 AA 线）。",
+    },
+    "macaron_light": {
+        "name": "马卡龙·更淡",
+        "colors": _hsl8(0.60, 0.80),
+        "text": "#333333",
+        "note": "S60 L80。再淡一档，ΔE 13.3、深字对比度 6.46；8 个色更接近，远看更统一。",
+    },
+    "macaron_mid": {
+        "name": "马卡龙·稍沉",
+        "colors": _hsl8(0.60, 0.76),
+        "text": "#333333",
+        "note": "S60 L76。介于两者之间，ΔE 15.4、深字对比度 5.58。",
+    },
+    # ---- 原四色 + 同族补四色（保留网页四区块那 4 个马卡龙底色）
+    "macaron4": {
+        "name": "马卡龙四色 + 同族补四色",
+        "colors": ("#EBBCD0", "#BCEBD0", "#EBE2BC", "#D0BCEB",
+                   "#94D7E6", "#E6BB94", "#E6D494", "#AEE694"),
+        "text": "#333333",
+        "note": "前 4 个就是网页四区块那套马卡龙色，后 4 个是同族补齐；ΔE 15.0、对比度 7.16。",
+    },
+    # ---- 饱和深色（v2.9.54 的原始做法）
+    "vivid": {
+        "name": "饱和八色（白字）",
+        "colors": ("#C2185B", "#BF360C", "#8D6E00", "#0D47A1",
+                   "#6A1B9A", "#00695C", "#1B5E20", "#5D4037"),
+        "text": "#FFFFFF",
+        "note": "v2.9.54 的原版：浓、远看最清楚，ΔE 29.8；但偏重，和四区块浅色底不太搭。",
+    },
+}
+
+# 默认用哪一套（v2.9.55 起 = 马卡龙 L72；用户 2026-12-04 确认「按推荐的 B 方案」）
+FLOWER_BADGE_PALETTE_DEFAULT = "macaron"
+
+
+def flower_badge_palette_ids() -> Tuple[str, ...]:
+    """所有可选方案 id（顺序即下拉顺序）"""
+    return tuple(FLOWER_BADGE_PALETTES.keys())
+
+
+def flower_badge_palette_of(pid=None) -> str:
+    """把任意输入归一成一个合法方案 id —— 空值/写错/老设置文件都回落到默认"""
+    key = str(pid or "").strip()
+    return key if key in FLOWER_BADGE_PALETTES else FLOWER_BADGE_PALETTE_DEFAULT
+
+
+def flower_badge_colors(pid=None) -> Dict[str, str]:
+    """取某套方案的 `{花牌代码: 底色}` —— 传 None 就是默认方案"""
+    pal = FLOWER_BADGE_PALETTES[flower_badge_palette_of(pid)]
+    cols = tuple(pal["colors"])          # type: ignore[arg-type]
+    return dict(zip(FLOWER_BADGE_ORDER, cols))
+
+
+def flower_badge_text(pid=None) -> str:
+    """取某套方案的文字色（浅底配深字、深底配白字，见方案注释）"""
+    pal = FLOWER_BADGE_PALETTES[flower_badge_palette_of(pid)]
+    return str(pal["text"])
+
+
+def flower_badge_palette_name(pid=None) -> str:
+    """取某套方案的中文名（给设置页下拉显示）"""
+    pal = FLOWER_BADGE_PALETTES[flower_badge_palette_of(pid)]
+    return str(pal["name"])
+
+
+# 兼容：没传方案时代码里直接读这两个名字的（桌面端 TileButton 的老路径）
+# ★ 新代码请调 flower_badge_colors(pid) / flower_badge_text(pid)，别直接用这两个常量 ——
+#   它们是「默认方案」的快照，用户在设置里换了方案不会跟着变。
+FLOWER_BADGE_COLORS: Dict[str, str] = flower_badge_colors()
+FLOWER_BADGE_TEXT: str = flower_badge_text()
 
 
 def _meld_value(meld, name, default=None):
@@ -1822,8 +1953,11 @@ class MahjongFanCalculator:
 #     命令行 `--dir 目录`，HTTP `/api/readout?total=N` 返回文件名与下载地址）。
 
 VOICE_DIR_NAME = "数字"
-# 默认语音包（★ v2.9.14 用户指定：服务器端与客户端读番默认都改用「女声」整句包）
-VOICE_SET_DEFAULT = "女声"
+# 默认语音包（★ v2.9.59 用户指定：改用「晓辰」逐词包 —— 微信小程序端实测念得最自然）
+#   历史：v2.9.3 起是「鲸宝」，v2.9.14 改「女声」整句包，v2.9.59 改「晓辰」。
+#   覆盖范围：晓辰能完整念 0~999 番（0~9 + 十/百 + 合计/番）；
+#   千/万/亿 没录，念 1000 番以上会如实报 missing（女声整句包只到 345 番，400 番就没了）。
+VOICE_SET_DEFAULT = "晓辰"
 
 # 中文数字/单位字（含单位「亿」：有的语音包没有，读到亿时会如实报 missing）
 VOICE_WORD_CHARS = "零一二三四五六七八九十百千万亿"
@@ -1856,6 +1990,15 @@ if sys.platform == "win32":
         _WINMM = None
 else:
     _WINMM = None
+
+# ★ v2.9.60：逐词包（晓辰／鲸宝）一次要念 5~7 段，老的 MCI 逐段 open + play wait
+#   每段白等数秒，实测 6 段要 14.2~18.6 秒（素材真实只有 2.81 秒）。改用
+#   `mahjong_voice_mix` 的「PCM 缓存 + waveOut 单流」后是 2.8 秒，段间间隔就是
+#   气口参数.md 规定的那约 180 ms。导入失败／非 Windows 都退回老路，不影响算番。
+try:
+    import mahjong_voice_mix as _MIX      # noqa: N816
+except Exception:      # noqa: BLE001
+    _MIX = None
 
 
 def _read_group4(n: int, first: bool = False) -> List[str]:
@@ -1948,13 +2091,35 @@ def _voice_file(word: str, voice_dir: Optional[str]) -> Optional[str]:
     return None
 
 
+def _is_word_pack(voice_dir: Optional[str]) -> bool:
+    """★ v2.9.58：这套录音是不是**逐词包**（拼词念，不是整句念一段）
+
+    判据：包根目录里有没有「合计」或「番」—— 这两个词只有逐词拼接才单独录；
+    整句包（女声）念一句里自带「合计…番」，不会单独存这两个词。
+    """
+    if not voice_dir:
+        return False
+    for word in ("合计", "番"):
+        for ext in VOICE_EXTS:
+            if os.path.exists(os.path.join(voice_dir, word + ext)):
+                return True
+    return False
+
+
 def _voice_phrase_file(total: int, voice_dir: Optional[str]) -> Optional[str]:
     """★ v2.9.13 整句语音包：一个文件＝一整句「合计 N 番」，**文件名就是番数**（`345.mp3`）
 
     命中就只播这一段（不再逐词拼接）；没有就返回 None，让上层回退到逐词组合（鲸宝那套）。
     会连子目录一起找 —— 整句包通常按数字段分目录放（`女声\\300\\345.mp3`）。
+
+    ★ v2.9.58：先判「这套到底是不是整句包」。逐词包（鲸宝、晓辰）里 `6.mp3` 是**数字「六」**，
+    不是「合计六番」，硬当整句会把「合计」「番」两段吞掉，念成光秃秃一个「六」。
+    判据＝有没有录「合计」/「番」这种**只在逐词拼接里才用得上**的词：
+    有就不是整句包（整句包念一句自带「合计…番」，不会单独录这两个词）。
     """
     if not voice_dir:
+        return None
+    if _is_word_pack(voice_dir):
         return None
     stem = str(int(total))
     for ext in VOICE_EXTS:                       # 先试包根目录（扁平布局）
@@ -2252,9 +2417,29 @@ class VoicePlayer:
         except Exception:      # noqa: BLE001
             return 1
 
-    def play(self, paths: Sequence[str], blocking: bool = False) -> bool:
-        """依次播放这些音频文件；返回「是否真的开始放了」"""
+    def play(self, paths: Sequence[str], blocking: bool = False,
+             voice_dir: Optional[str] = None) -> bool:
+        """依次播放这些音频文件；返回「是否真的开始放了」
+
+        ★ v2.9.60：优先走 `mahjong_voice_mix` 的单流混音播放（段间间隔＝素材
+        自带的约 180 ms）。缓存没预热好、或 waveOut 用不了 → 自动回落到老的
+        MCI 逐段播放（那条路每段要白等数秒，只在兜底时用）。
+        `voice_dir` 给了才知道 PCM 缓存在哪；不给就只用 MCI。
+        """
         files = [p for p in paths if p and os.path.exists(p)]
+        if not files or _WINMM is None:
+            return False
+        if voice_dir and _MIX is not None and _MIX.mix_available():
+            try:
+                mx = _MIX.default_mixer()
+                if mx.play(files, voice_dir, blocking=blocking):
+                    return True
+            except Exception:       # noqa: BLE001
+                pass                    # 混音这条路出任何问题都退回 MCI，绝不留哑音
+        return self._play_mci(files, blocking)
+
+    def _play_mci(self, files: Sequence[str], blocking: bool = False) -> bool:
+        """老路：MCI 逐段 open + play wait（兜底用）"""
         if not files or _WINMM is None:
             return False
         self.stop()
@@ -2329,9 +2514,36 @@ def speak_total(total: int, base_dir: Optional[str] = None, prefix: bool = True,
     info["played"] = False
     if info.get("ok"):
         pl = player if player is not None else default_player()
+        # ★ v2.9.60：把语音包目录一起传进去，混音播放才知道 PCM 缓存在哪
         info["played"] = pl.play([c["path"] for c in info["clips"]],  # type: ignore[index]
-                                 blocking=blocking)
+                                 blocking=blocking,
+                                 voice_dir=str(info.get("dir") or "") or None)
     return info
+
+
+def warm_voice_cache(base_dir: Optional[str] = None,
+                     voice_set: Optional[str] = None,
+                     blocking: bool = False) -> str:
+    """把语音包的 PCM 缓存预热好（★ v2.9.60）。
+
+    第一次读番会因此快一点；`blocking=False` 时在后台默默做，不挡界面。
+    返回一句给人看的说明（缓存好了／正在后台准备／不能用混音）。
+    """
+    voice_dir = resolve_voice_dir(voice_set, base_dir)
+    if not voice_dir:
+        return "没找到语音包目录"
+    if _MIX is None or not _MIX.mix_available():
+        return "本机没有 ffmpeg，读番走兜底播放"
+    if _MIX.cache_ready(voice_dir):
+        return "语音缓存已就绪"
+    mx = _MIX.default_mixer()
+    if blocking:
+        made, reused, err = mx.warm_up_blocking(voice_dir)
+        if err:
+            return "预热失败：%s" % err
+        return "语音缓存已就绪（新转 %d 段，复用 %d 段）" % (made, reused)
+    mx.warm_up_async(voice_dir)
+    return "语音缓存正在后台准备"
 
 
 # ================================================================ 命令行 / 进程内调用
