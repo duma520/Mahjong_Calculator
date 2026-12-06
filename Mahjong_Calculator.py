@@ -158,7 +158,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
-__version__ = "2.9.60"
+__version__ = "2.9.63"
 APP_NAME = "国标麻将算番器"                 # 中文名（界面显示，保持不变）
 APP_NAME_EN = "Mahjong_Calculator"        # ★ v2.7.3 英文名：文件名 / exe / 打包目录统一用它
 SETTINGS_FILE = "mahjong_settings.json"
@@ -369,6 +369,28 @@ except Exception as _exc:       # noqa: BLE001
 
 # ★ v2.9.3：读番语音包的默认值（老设置里没有 `voice_set` 就用它；「重置所有设置」也回它）
 VOICE_SET = VOICE_SET_DEFAULT
+
+# ★ v2.9.61：字与字之间的气口（毫秒）。0＝无气口（掐掉静音直接拼）；
+#   180＝素材原本的自然节奏（晓辰每段尾静音约 145ms + 下段头约 35ms）。
+#   数值与 mahjong_voice_mix.GAP_* 一致；这里写副本是为了 core 导入失败时也能开设置页。
+VOICE_GAP_DEFAULT = 180
+VOICE_GAP_MIN = 0
+VOICE_GAP_MAX = 300
+
+
+def _gap_of(value) -> int:
+    """把设置里读出来的气口时长收拾成合法整数（写错/超范围一律夹回去）
+
+    ★ v2.9.61：0 是合法值（＝无气口），所以**不能用 `or 默认值`** ——
+    那样存进去的 0 会被悄悄改成 180。这里单独判 None / 空串。
+    """
+    if value is None or value == "":
+        return VOICE_GAP_DEFAULT
+    try:
+        v = int(round(float(value)))
+    except (TypeError, ValueError):
+        return VOICE_GAP_DEFAULT
+    return max(VOICE_GAP_MIN, min(VOICE_GAP_MAX, v))
 
 # ★ Web 版服务（同目录 mahjong_api.py；缺失时程序仍能正常运行，只是没有 Web 版）
 #   注意：**给其它程序调用的「API」是 mahjong_core**（import 或命令行），不是这台 HTTP 服务；
@@ -1508,6 +1530,53 @@ class SettingsDialog(QDialog):
         self.win._set_voice_set(str(self.cmb_voice.currentData() or ""))  # noqa: SLF001
         self.refresh_voice_state()
 
+    def _on_gap_changed(self, value: int) -> None:
+        """气口改了 → 立刻落盘 + 同步给跑着的 Web 服务 + 说明效果（★ v2.9.61）
+
+        ★ v2.9.62：必须同步给 Web 服务。ApiServer.voice_gap 与 Engine.voice_gap
+          是两个独立的值，只改桌面窗口那个的话，手机端 `/voice.wav` 一直用
+          服务启动时那份旧气口 —— 表现就是「Web 的气口跟服务器设置的不一样」。
+          （换语音包走 _set_voice_set 会重启服务所以没暴露这个问题。）
+        """
+        self.win.voice_gap = int(value)          # noqa: SLF001
+        srv = getattr(self.win, "api_server", None)      # noqa: SLF001
+        if srv is not None and getattr(srv, "running", False):
+            try:
+                srv.set_voice_gap(int(value))
+            except Exception:       # noqa: BLE001  服务端同步失败不影响桌面与落盘
+                pass
+        self.win._autosave_settings()            # noqa: SLF001
+        self.refresh_gap_state()
+
+    def _on_gap_test(self) -> None:      # noqa: ARG002
+        """按当前语音包与气口试听一句"""
+        try:
+            self.win._read_out(106)              # noqa: SLF001
+            self.win.statusBar().showMessage(   # noqa: SLF001
+                "试听：合计一百零六番（气口 %d ms）" % int(self.win.voice_gap), 3000)
+        except Exception:       # noqa: BLE001
+            pass
+
+    def refresh_gap_state(self) -> None:
+        """气口那行的说明：这一档听感如何"""
+        if not hasattr(self, "lbl_gap"):
+            return
+        v = int(getattr(self.win, "voice_gap", VOICE_GAP_DEFAULT))
+        if v <= 0:
+            what = "无气口 —— 字与字紧挨着，最紧凑"
+        elif v < 60:
+            what = "很短的气口"
+        elif v < 130:
+            what = "偏紧凑（接近一口气念完）"
+        elif v <= 230:
+            what = "自然节奏（推荐）"
+        else:
+            what = "停顿明显，报番更「一顿一顿」"
+        self.lbl_gap.setText(
+            "当前气口：<b>%d ms</b> —— %s%s"
+            % (v, what,
+               "（默认）" if v == VOICE_GAP_DEFAULT else ""))
+
     def refresh_voice_state(self) -> None:
         """语音包那行的说明：当前用哪一套、在哪个目录、有几段"""
         if not hasattr(self, "lbl_voice"):
@@ -1556,6 +1625,34 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.lbl_voice)
         self._fill_voice_options()
         self.cmb_voice.currentIndexChanged.connect(self._on_voice_changed)
+        # ★ v2.9.61：字与字之间的气口（0＝无气口）
+        rowg = QHBoxLayout()
+        rowg.addWidget(QLabel("字间气口："))
+        self.spn_gap = QSpinBox()
+        self.spn_gap.setRange(VOICE_GAP_MIN, VOICE_GAP_MAX)
+        self.spn_gap.setSingleStep(10)
+        self.spn_gap.setSuffix(" ms")
+        self.spn_gap.setValue(int(getattr(self.win, "voice_gap", VOICE_GAP_DEFAULT)))
+        self.spn_gap.setToolTip(
+            "念「合计一百零六番」时，<b>字与字之间留多长的停顿</b>。\n"
+            "· <b>0 = 无气口</b>：把每段头尾静音掐掉后直接接上，最紧凑；\n"
+            "· <b>180 = 默认</b>：素材原本的自然节奏（晓辰每段尾约 145ms + 下段头约 35ms）；\n"
+            "· 范围 0~300ms，拖一下立刻生效，改完下次读番就是新节奏。\n\n"
+            "气口是<b>播的时候现拼</b>的，不改任何音频文件 —— "
+            "所以三套语音包共用这一档设置。\n"
+            "留着静音不掐会变成「素材原静音 + 你设的气口」，所以每一档都会先掐静音。")
+        rowg.addWidget(self.spn_gap)
+        self.btn_gap_test = QPushButton("试听")
+        self.btn_gap_test.setCursor(Qt.PointingHandCursor)
+        self.btn_gap_test.setToolTip("按当前的语音包与气口，念一遍「合计一百零六番」听听")
+        self.btn_gap_test.clicked.connect(self._on_gap_test)
+        rowg.addWidget(self.btn_gap_test)
+        rowg.addStretch(1)
+        lay.addLayout(rowg)
+        self.lbl_gap = self._note("")
+        lay.addWidget(self.lbl_gap)
+        self.spn_gap.valueChanged.connect(self._on_gap_changed)
+        self.refresh_gap_state()
         # ★ v2.9.55：花牌角标的配色方案 —— 8 张花牌各一个颜色，这里换整套
         rowf = QHBoxLayout()
         rowf.addWidget(QLabel("花牌角标配色："))
@@ -2074,6 +2171,8 @@ class MahjongFanWindow(QMainWindow):
         self.speak_default = bool(self._global_settings.get("speak_default", SPEAK_DEFAULT))
         # ★ v2.9.3：读番用哪一套录音（《数字》下的子目录名；桌面端与 Web 端默认值都看它）
         self.voice_set = str(self._global_settings.get("voice_set") or VOICE_SET)
+        # ★ v2.9.61：字与字之间的气口（毫秒），0＝无气口；桌面端与 Web 端都看它
+        self.voice_gap = _gap_of(self._global_settings.get("voice_gap"))
         # ★ v2.9.60：启动后台把读番的 PCM 缓存和音频设备预热好，免得第一次读番
         #   卡一下（缓存 14 段约需数秒，只在后台做，不挡界面；失败就退回 MCI）
         if warm_voice_cache is not None:
@@ -3876,6 +3975,7 @@ class MahjongFanWindow(QMainWindow):
         self.wall_cfg = wall_normalize_config_(None)   # ★ v2.9.31：看板设置回默认
         self.speak_default = SPEAK_DEFAULT
         self.voice_set = VOICE_SET                                        # ★ v2.9.3 语音包
+        self.voice_gap = VOICE_GAP_DEFAULT                                # ★ v2.9.61 气口
         self.api_port = DEFAULT_API_PORT
         self.api_lan = False
         self.api_token = ""
@@ -4048,6 +4148,7 @@ class MahjongFanWindow(QMainWindow):
                          speak_default=bool(self.speak_default),
                          # ★ v2.9.3：把「读番语音包」告诉服务端 → 页面「语音：」下拉的默认项
                          voice_set=str(self.voice_set or ""),
+                         voice_gap=int(getattr(self, "voice_gap", VOICE_GAP_DEFAULT)),
                          # ★ v2.9.6：把统计库交给 Web 服务，使 Web 端算番与桌面端查看共用同一份数据
                          stats=self.stats,
                          # ★ v2.9.7：Web 端「统计」面板默认显示哪几列 = 桌面端设置里的选择
@@ -4275,6 +4376,7 @@ class MahjongFanWindow(QMainWindow):
             "speak": bool(self.cb_speak.isChecked()),      # ★ v2.9.0 读番（当前开关）
             "speak_default": bool(self.speak_default),     # ★ v2.9.1 默认开启自动读番
             "voice_set": str(self.voice_set),              # ★ v2.9.3 读番语音包
+            "voice_gap": int(self.voice_gap),              # ★ v2.9.61 字间气口（毫秒）
             # ★ v2.9.55 花牌角标的配色方案 id（见 mahjong_core.FLOWER_BADGE_PALETTES）
             "flower_badge_palette": str(self.flower_badge_palette),
             "stats_cols": list(self.stats_cols),           # ★ v2.9.7 统计面板显示哪几列
@@ -4333,6 +4435,8 @@ class MahjongFanWindow(QMainWindow):
         # ★ v2.9.3：读番语音包 —— 老设置（没有这个键）就用默认那套「女声」
         #   （名字对应的目录被删了也不用管：resolve_voice_dir() 会自动回退，不会没声音）
         self.voice_set = str(s.get("voice_set") or VOICE_SET)
+        # ★ v2.9.61：字间气口（老设置没有这个键 → 默认 180ms）
+        self.voice_gap = _gap_of(s.get("voice_gap"))
         # ★ v2.9.55：花牌角标配色方案（老设置没有 → 默认马卡龙；写错回落默认）
         #   注意这里**不调** _set_flower_badge_palette()，否则会触发 _refresh_all + 落盘
         #   形成递归；单赋值即可，按钮颜色在下面刷一次
@@ -4575,8 +4679,10 @@ class MahjongFanWindow(QMainWindow):
             return False
         self._last_spoken = int(total)
         # ★ v2.9.60：把语音包目录一起传进去，走 PCM 缓存 + 单流混音播放
-        #   （段间间隔＝气口参数.md 的约 180 ms，不再是每段白等数秒）
-        return bool(self.voice.play(paths, voice_dir=str(info.get("dir") or "") or None))
+        #   （不再是每段白等数秒）
+        # ★ v2.9.61：气口时长一起传下去（0＝无气口）
+        return bool(self.voice.play(paths, voice_dir=str(info.get("dir") or "") or None,
+                                    gap_ms=self.voice_gap))
 
     def on_speak_clicked(self) -> None:
         """点结果区「🔊 读番」：把当前总番念一遍"""

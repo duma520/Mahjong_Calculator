@@ -10,7 +10,7 @@
     · ★ v2.9.0 读番：算完番可以把「合计 N 番」念出来（音频在程序目录的《数字》子目录）。
       **别的程序要用不用复制我们的文件** —— 把程序目录告诉它就行：
         · 进程内： score_hand(..., readout=True, base_dir=r"C:\Mahjong_Calculator",
-                             voice_set="鲸宝")
+                             voice_set="晓辰", voice_gap=180)
         · 命令行： Mahjong_Calculator.exe --hand "..." --readout --dir "C:\Mahjong_Calculator"
                    （加 `--voice-set 女声` 换语音包；★ v2.9.59 起默认用「晓辰」）
         · HTTP  ： GET /api/readout?total=123  → 中文读法 + 每段音频的文件名与下载地址
@@ -138,6 +138,12 @@ from mahjong_core import (APP_VERSION, BADGE_COLORS, BADGE_DARK_TEXT,  # noqa: E
                           name_of, num_of, readout_info, resolve_voice_dir, suit_of,
                           tile_of, voice_name_ok, voice_set_label, voice_set_names,
                           voice_set_of, voice_set_ok, voice_sets)
+# ★ v2.9.61：Web 端改成「服务器把整句拼好发过来」——气口由服务器统一控制
+#   （浏览器逐段播 mp3 时，段间间隔是浏览器自己决定的，服务器设的气口管不着）
+try:
+    import mahjong_voice_mix as _MIX
+except Exception:       # noqa: BLE001
+    _MIX = None
 
 APP_NAME = "国标麻将算番器"
 # ★ v2.9.7：Web 客户端（手机/平板/浏览器）的标题 —— 与桌面端区分开
@@ -147,6 +153,30 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8718
 
 SUIT_NAMES = {0: "筒", 1: "索", 2: "万", 3: "风", 4: "箭", 5: "花"}
+
+# ★ v2.9.61：字与字之间的气口（毫秒）。0＝无气口（掐掉静音直接拼）。
+#   数值真源在 mahjong_voice_mix（GAP_*），这里只做兜底副本，免得模块缺失时开不了服务。
+VOICE_GAP_DEFAULT = 180
+VOICE_GAP_MIN = 0
+VOICE_GAP_MAX = 300
+try:
+    if _MIX is not None:
+        VOICE_GAP_DEFAULT = int(_MIX.GAP_DEFAULT_MS)
+        VOICE_GAP_MIN = int(_MIX.GAP_MIN_MS)
+        VOICE_GAP_MAX = int(_MIX.GAP_MAX_MS)
+except Exception:       # noqa: BLE001
+    pass
+
+
+def _gap_of(value) -> int:
+    """把气口时长收拾成合法整数（0 是合法值，不能用 `or 默认值`）"""
+    if value is None or value == "":
+        return VOICE_GAP_DEFAULT
+    try:
+        v = int(round(float(value)))
+    except (TypeError, ValueError):
+        return VOICE_GAP_DEFAULT
+    return max(VOICE_GAP_MIN, min(VOICE_GAP_MAX, v))
 
 
 class ApiError(Exception):
@@ -164,7 +194,8 @@ class Engine:
     """线程安全的算番引擎封装（引擎本身只读，这里再加一把锁更稳妥）"""
 
     def __init__(self, rules_path: Optional[str] = None, base_dir: Optional[str] = None,
-                 speak_default: bool = True, voice_set: Optional[str] = None):
+                 speak_default: bool = True, voice_set: Optional[str] = None,
+                 voice_gap: Optional[int] = None):
         self._lock = threading.Lock()
         self._calc = MahjongFanCalculator(rules_path=rules_path)
         # ★ v2.9.0：读番音频（《数字》目录）从哪儿找 —— 默认就找本文件所在目录
@@ -174,6 +205,9 @@ class Engine:
         # ★ v2.9.3：**服务器端默认用哪一套录音**（《数字》下的子目录名，如「鲸宝」；
         #   空＝用默认包 VOICE_SET_DEFAULT）。请求里带 `set=` 可以覆盖它。
         self.voice_set = str(voice_set or "")
+        # ★ v2.9.61：字与字之间的气口（桌面端「设置 → 每字间隔」传进来；
+        #   Web 端跟着服务器走，手机不需要自己设置）
+        self.voice_gap = _gap_of(voice_gap)
         self._voice: Optional[VoicePlayer] = None
 
     # ---- 读番（★ v2.9.0；★ v2.9.3 支持选语音包）
@@ -198,9 +232,11 @@ class Engine:
     def readout(self, total: int, prefix: bool = True,
                 voice_set: Optional[str] = None) -> dict:
         """「合计 N 番」怎么念：中文读法 + 每段音频（别的程序拿去自己放音即可）"""
-        return self._with_urls(readout_info(total, base_dir=self.base_dir, prefix=prefix,
-                                            voice_set=self.voice_set
-                                            if voice_set is None else voice_set))
+        info = readout_info(total, base_dir=self.base_dir, prefix=prefix,
+                            voice_set=self.voice_set
+                            if voice_set is None else voice_set)
+        info["gap_ms"] = _gap_of(self.voice_gap)
+        return self._with_urls(info)
 
     def speak(self, total: int, prefix: bool = True,
               voice_set: Optional[str] = None) -> dict:
@@ -214,10 +250,66 @@ class Engine:
         played = False
         if info["ok"]:
             played = voice.play([c["path"] for c in info["clips"]],
-                                voice_dir=str(info.get("dir") or "") or None)
+                                voice_dir=str(info.get("dir") or "") or None,
+                                gap_ms=self.voice_gap)
+        info["gap_ms"] = _gap_of(self.voice_gap)
         self._with_urls(info)
         info["played"] = played
         return info
+
+    # ---- 拼好的整句音频（★ v2.9.61，给 Web 端一次取走）
+    def readout_wav(self, total: int, prefix: bool = True,
+                    voice_set: Optional[str] = None) -> Optional[bytes]:
+        """把「合计 N 番」拼成一整段 WAV（气口按服务器端设置）
+
+        为什么需要它：浏览器逐段播 mp3 时，段间间隔由浏览器自己决定
+        （每段 onended 到下一段出声之间不定），服务器设的气口根本管不着。
+        改成服务器拼好一整段发过来，气口才真正由电脑端统一控制，
+        手机上也不再有段间抖动。
+
+        返回 None 表示拼不出来（没有 ffmpeg / 缓存没预热好 / 缺音频），
+        调用方应回退到「逐段取 mp3」的老路子。
+        """
+        if _MIX is None:
+            return None
+        info = readout_info(total, base_dir=self.base_dir, prefix=prefix,
+                            voice_set=self.voice_set
+                            if voice_set is None else voice_set)
+        if not info.get("ok"):
+            return None
+        vdir = str(info.get("dir") or "") or None
+        if not vdir:
+            return None
+        chunks = []
+        missing = False
+        for c in info["clips"]:
+            pcm = _MIX.read_pcm(str(c["path"]), vdir)
+            if pcm is None:
+                missing = True
+                break
+            chunks.append(pcm)
+        if missing:
+            # ★ v2.9.62：缓存没建好时**就地补建**，而不是直接回 503。
+            #   手机第一次点读番、或刚换过语音包、或别人拿到 exe 第一次跑，
+            #   缓存都可能是空的；这时回 503 会让页面静默退回逐段播 mp3，
+            #   气口又不受控了 —— 正是「Web 气口跟电脑端不一样」的第三个来源。
+            #   补建只需一次（之后 read_pcm 直接命中），耗时可接受。
+            try:
+                _MIX.build_cache(vdir, force=False)
+            except Exception:       # noqa: BLE001
+                return None
+            chunks = []
+            for c in info["clips"]:
+                pcm = _MIX.read_pcm(str(c["path"]), vdir)
+                if pcm is None:
+                    return None
+                chunks.append(pcm)
+        if not chunks:
+            return None
+        try:
+            return _MIX.compose_wav(chunks, int(self.voice_gap))
+        except Exception:       # noqa: BLE001
+            return None
 
     # ---- 工具
     def tiles_of(self, codes) -> List[int]:
@@ -449,6 +541,8 @@ class Engine:
                 "voice_clips": count_voice_clips(self.base_dir, self.voice_set),
                 "voice_set": voice_set_of(voice_dir),
                 "voice_set_default": VOICE_SET_DEFAULT,
+                # ★ v2.9.61：字间气口（毫秒，0＝无气口）—— Web 端与别的程序都按它念
+                "voice_gap": int(self.voice_gap),
                 "voice_set_server": self.voice_set,
                 "voice_sets": [{"name": s["name"], "label": voice_set_label(str(s["name"])),
                                 "clips": s["clips"]} for s in sets],
@@ -481,6 +575,10 @@ ANON_GROUPS = {
     "web":   ("/", "/web", "/index.html", "/manifest.webmanifest",
                "/favicon.ico", "/apple-touch-icon.png", "/tiles/*",
                "/audio/*",
+               # ★ v2.9.62：整句拼好的 WAV。它和 /audio/* 性质一样（只是服务器拼好的读番语音），
+               #   不放它进来就会出 401：手机拿不到整句就退回逐段播 mp3，
+               #   气口就又不受控了（v2.9.61 漏掉的一处）
+               "/voice.wav",
                # ★ v2.9.35：大屏看板网页版 —— 电视盒子没地方输口令，
                #   跟着「Web 客户端」一起免口令最合理（关掉 web 组就一起要口令）
                "/wall", "/api/wall",
@@ -757,10 +855,38 @@ main{padding:10px 10px 120px;max-width:760px;margin:0 auto}
 .blkgrid .btns,.blkgrid .mod,.blkgrid .modrow{flex-wrap:nowrap}
 .blkgrid .btns>button,
 .blkgrid .modrow>button,
-.blkgrid .modrow .mod>button{white-space:nowrap;flex:0 0 auto;min-width:0}
-/* 模式块不再拉伸模式按钮（拉伸会在「刚好够宽」时把按钮压到小于内容宽，
-   文字只能溢出或折行）。块本身仍铺满格子，只有按钮不铺满。 */
-.blkgrid .modrow .mod{flex:0 0 auto;min-width:0;margin-bottom:0}
+.blkgrid .modrow>.mod>button{white-space:nowrap;flex:1 1 0;min-width:0}
+/* ★ v2.9.63：改成「同块内等宽铺满整行」（用户 m02691：「碰 和 吃 的按键太窄了，
+   不好按，按第二排4按键按键的宽度，其他排的按键也平均按这个宽度，然后自动调节
+   每个按键的宽度」）。
+   上一版（v2.9.53）是 flex:0 0 auto —— 只按内容宽排、不拉伸，实测 390px 屏：
+   重置 44 / 立牌 44 / **吃 29 / 碰 29** / 明杠 44 / 暗杠 44，而第二排四个是
+   61/76/76/91。同一屏里宽窄差三倍，单字键只有 29px，确实难点中。
+   现在每块内部一律 flex:1 1 0 均分整行，同块内绝对等宽；块与块之间的差异只剩
+   「按钮个数」（模式块 6 个、其余 4 个），所以模式块每个略窄 —— 那是 6 个键挤一行
+   的物理结果，不是漏改。
+   ★ .mod 用 display:contents 把内层 5 个模式键「提升」到 .modrow 的 flex 上下文，
+     让「重置 + 立牌/吃/碰/明杠/暗杠」共 6 个成为同一行的 6 等分。不这么做的话
+     重置是先占一份、剩下 5 个再分，重置会明显宽于另外 5 个 —— 那正是用户截图里
+     参差不齐的来源之一。 */
+.blkgrid .modrow>.mod{display:contents}
+/* ★ 测量专用：syncBlockCols 要量「不换行到底需要多宽」，按钮必须回到内容宽。
+   否则 flex:1 会把每个按钮量成「当前列宽 ÷ 按钮数」，结果永远是「放得下」，
+   四行一列的判断就彻底失效（窄屏该退一列时却硬撑两列，按钮被压扁）。 */
+.blkgrid .blk.measuring .btns>button,
+.blkgrid .blk.measuring .modrow>button,
+.blkgrid .blk.measuring .modrow>.mod>button{flex:0 0 auto}
+/* ★ v2.9.63：只靠 flex:1 1 0 还不够 —— flex 均分的是「内容空间」，
+   各按钮的左右 padding 不一样时不打平。实测横屏：「重置」是 .warn、padding 11px，
+   另外 5 个 padding 4px，结果是 74.3 / 60.3 五连 —— 依然参差。
+   改用 grid 的「列数 = 子项数、每列 1fr」，宽度/边框/padding 全部算进 1fr 里，
+   子项数变了也自动跟着变（不用写死 6）。测量时（.measuring）退回 flex，
+   否则量到的是均分后的宽度，四行一列的判断会失效。 */
+.blkgrid .btns,
+.blkgrid .modrow{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;
+ align-items:center;justify-items:stretch}
+.blkgrid .blk.measuring .btns,
+.blkgrid .blk.measuring .modrow{display:flex}
 /* 兜底：块内放不下时横向滚动，绝不裁掉按钮、也绝不折行。平时不出滚动条。 */
 .blkgrid>.blk{overflow-x:auto;overflow-y:hidden}
 /* 一列时按钮左右留白收紧，给窄屏再多腾约 40px —— 用户说的「左右宽度自动适用」 */
@@ -782,6 +908,27 @@ main{padding:10px 10px 120px;max-width:760px;margin:0 auto}
 .blkgrid.tight2 .modrow>button,
 .blkgrid.tight2 .modrow .mod>button{padding-left:2px;padding-right:2px}
 .blkgrid.tight2 .btns,.blkgrid.tight2 .mod{gap:3px}
+/* ★ v2.9.63：改 grid 等分后，「需要宽度」比 flex 时代大了一截（390px 屏开关块
+   tight2 要 359px、可用只有 348px，差 11px）。只差这么一点就掉到收小字太亏，
+   所以补一档「留白收到 1px + 按钮间距 1px + 字距 -0.2px」，字号仍是 15px。
+   实测 390px：区开关块 359 → 345px（可用 348），放得下且不裁字。
+   —— 这一档只压留白与字距，不动字号，肉眼几乎看不出变化。 */
+.blkgrid.tight3 .btns>button,
+.blkgrid.tight3 .modrow>button,
+.blkgrid.tight3 .modrow .mod>button{padding-left:1px;padding-right:1px;
+ letter-spacing:-0.2px}
+.blkgrid.tight3 .btns,.blkgrid.tight3 .mod{gap:1px;column-gap:1px}
+/* ★ v2.9.63：再往下就是「文字本身放不下」了（320px 屏：开关块内容宽 290px，
+   可用 278px，差 12px；均分后每键 63px 装不下「☐ 海底捞月」的 83px 文字，
+   只能溢出被裁）。前三档收紧的都是留白，这一档才收字号 —— 15px → 12px，
+   实测 320px 下需要宽度降到 223px，278px 里放得下且不再裁字。
+   ★ 只动字号与字距，不动 --btn-fs（那是「按键」设置档位，用户自己选的，
+     全局改动会影响到别处的按钮）。 */
+.blkgrid.ultra .btns>button,
+.blkgrid.ultra .modrow>button,
+.blkgrid.ultra .modrow>.mod>button{font-size:12px;padding-left:0;padding-right:0;
+ letter-spacing:-0.2px}
+.blkgrid.ultra .btns,.blkgrid.ultra .mod{gap:1px;column-gap:1px}
 .card h2{font-size:13px;color:var(--grey);margin:0 0 6px;font-weight:600}
 .row{display:flex;align-items:center;gap:6px;min-height:46px;flex-wrap:wrap}
 .row .lb{width:44px;flex:none;color:var(--grey);font-size:13px}
@@ -974,8 +1121,10 @@ body.v41-nobar main{padding-top:8px}
      现在按钮宽度只由内容决定（见 .blkgrid 那几条），横屏只保留更紧凑的左右留白。 */
   .modrow{flex-wrap:nowrap}
   .blkgrid .modrow .mod>button{padding-left:4px;padding-right:4px}
-  /* 横屏高度紧张，「重置」不参与任何压缩 */
-  .modrow>button.warn{flex:none}
+  /* ★ v2.9.63：原来是「重置不参与压缩」= flex:none，结果横屏下重置 54px、
+     另外 5 个 64px，仍是参差不齐 —— 与用户「其他排的按键也平均按这个宽度」相违。
+     改成同样 flex:1 1 0，横屏竖屏都严格 6 等分（横屏 820px 起才命中本查询）。 */
+  .modrow>button.warn{flex:1 1 0;min-width:0}
   /* ★ v2.9.50：原来这里给「被搬进模式行的 #opts」压行（.modrow>.inline-opts）。
      四块改成同级网格后不再搬家，#opts 有自己的格子，这些补丁样式一并撤掉。
      开关块内的按钮在横屏下仍要紧凑：由下面的 .blkgrid 单元格规则统一处理。 */
@@ -1102,11 +1251,6 @@ body.v41-nobar main{padding-top:8px}
             title="读出总番：合计 N 番（音频在电脑端《数字》目录，手机也会出声）">🔊 读番</button>
     <span class="tip">开启后每算出一手牌就念一次</span>
   </div>
-  <div class="row" id="vswrap" style="__VOICE_SET_HIDE__">
-    <div class="lb">语音</div>
-    <select id="vssel" onchange="setVoicePack(this.value)"
-            title="读番用哪一套录音（《数字》下每个子目录一套）"></select>
-  </div>
   <!-- ★ v2.9.12：昵称（这台设备在统计里叫什么）——真正的「设备名称」浏览器不给，
        只能让用户自己填；填了统计表里一眼就能认出是谁 -->
   <div class="row">
@@ -1123,7 +1267,8 @@ body.v41-nobar main{padding-top:8px}
        所以这两块只读勾选区整块撤掉 —— 手机上设置弹窗短一大截 -->
   <div class="tip">
     「读番」＝把「合计 N 番」念出来（音频在电脑端《数字》目录里，手机自己出声）。<br>
-    「语音」＝读番用哪一套录音，默认「晓辰」；电脑端「设置 → 通用 → 语音包」改的是它的默认值。<br>
+    「语音」「气口」＝<b>由电脑端统一设置</b>（设置 → 通用 → 读番语音包 / 字间气口），
+    这台设备不用设、也设不了；改一次所有手机、平板下次读番都跟着变。<br>
     「昵称」＝这台设备在统计里叫什么（只认人用，随便填；重名会自动加 #2）。<br>
     「统计列」「明细列」＝<b>由电脑端统一设置</b>（这里不再列出来，也没必要列）。<br>
     想增减列 / 调整顺序，请去电脑端「设置 → 统计列」勾选 —— 改完<b>所有手机、平板下次打开（刷新）都跟着变</b>。<br>
@@ -1787,12 +1932,16 @@ function drawWaits(list){
 
 /* ---------- 读番（★ v2.9.0）：把「合计 N 番」读出来 ----------
    点模式行的「🔊 读番」开/关；开着时每算出总番就念一遍。
-   音频是**电脑端《数字》目录**里的片段：/api/readout?total=N 给清单（中文读法 + 每段文件名），
+   ★ v2.9.61：主路径是 `/voice.wav?total=N` —— 服务器按电脑端的语音包与气口
+   **把整句拼成一整段 WAV** 发过来，一次播完。为什么不用逐段 mp3：
+   浏览器「上一段 onended → 下一段出声」之间的间隔不可控，手机上听着就是一顿一顿，
+   服务器设的气口也管不着。拼好的整句不受这些影响，各设备听感完全一致。
+   回退路径（拿不到整句时）：/api/readout?total=N 给清单（中文读法 + 每段文件名），
    /audio/<文件名> 是音频本身 —— 所以**手机/平板自己出声**，电脑不用装任何东西、也不占电脑喇叭。
-   ★ v2.9.3：《数字》下可以放多套录音（`数字\鲸宝\`、`数字\女声\`…），
-   请求带 `&set=<语音包名>` 就是「用哪一套」，取音频也变成 `/audio/<语音包>/<文件名>`；
-   页面上的「语音：」下拉就是给这个用的（本机选择存在 localStorage，不影响别人）。
-   别的程序（微信小程序 / 网页 / 自家软件）同样调这两个接口即可，**不用复制音频文件**。 */
+   ★ v2.9.61：《数字》下多套录音（`数字\晓辰\`、`数字\女声\`、`数字\鲸宝\`）
+   与字间气口**都由电脑端统一设置**（设置 → 通用 → 读番语音包 / 字间气口），
+   这台设备不设、也设不了；改一次所有设备下次读番都跟着变。
+   别的程序（微信小程序 / 网页 / 自家软件）同样调这些接口即可，**不用复制音频文件**。 */
 const SPEAK_KEY="mj_speak";
 /* ★ v2.9.1：默认是否自动读番 —— 由**服务器端设置**（桌面端「设置 → 通用 → 默认开启自动读番」）
    渲染进来，默认 true。这样「无论用哪个端，都能自动读番」。 */
@@ -1845,31 +1994,6 @@ function legacyCopy(t){
     return ok;
   }catch(e){return false;}
 }
-/* ★ v2.9.3：读番用哪一套录音 —— 《数字》下有几个子目录就有几套（目录名＝语音包名），
-   默认用服务器端设置的那一套；本机在这儿选过就只影响本机（存 localStorage）。 */
-const VOICE_SETS=__VOICE_SETS__, VOICE_SET_SERVER=__VOICE_SET__, VOICE_KEY="mj_voice";
-let VOICE_SET=VOICE_SET_SERVER;
-function loadVoicePack(){
-  try{const v=localStorage.getItem(VOICE_KEY);
-      VOICE_SET=(v&&VOICE_SETS.indexOf(v)>=0)?v:VOICE_SET_SERVER;}
-  catch(e){VOICE_SET=VOICE_SET_SERVER;}
-  if(VOICE_SETS.indexOf(VOICE_SET)<0)VOICE_SET=VOICE_SETS.length?VOICE_SETS[0]:"";  /* 那套被删了 */
-  fillVoiceOptions();
-}
-function fillVoiceOptions(){
-  const s=el("vssel");
-  if(!s)return;
-  if(s.options.length!==VOICE_SETS.length){          /* 选项变了才重建（保住当前选择） */
-    s.innerHTML=VOICE_SETS.map(n=>'<option value="'+n+'">'+
-                  (n||"（数字 根目录）")+'</option>').join("");
-  }
-  s.value=VOICE_SET;
-}
-function setVoicePack(name){
-  VOICE_SET=name;
-  try{localStorage.setItem(VOICE_KEY,name);}catch(e){}
-  if(SPEAK)speakTotal(currentTotal!==null?currentTotal:0);   /* 换了就念一遍新的 */
-}
 function loadSpeak(){
   /* 这个浏览器自己选过（点过「🔊 读番」）就听本机的；没选过才用服务器给的默认值 */
   try{const v=localStorage.getItem(SPEAK_KEY);
@@ -1907,13 +2031,43 @@ function playClips(urls){
 }
 async function speakTotal(n){
   if(n===null||n===undefined||n==="")return;
+  /* ★ v2.9.61：语音包与气口**全由服务器端决定**，本机不选、也不记住。
+     先请服务器把整句拼成一整段 WAV 一次播完 —— 这样做有两个好处：
+       ① 字与字的气口是服务器拼出来的，各设备听到的完全一致；
+       ② 只有一段音频，不会出现「上一段 onended 到下一段出声」之间的抖动
+          （浏览器那段时间不可控，逐段播时手机上听着就是一顿一顿）。
+     服务器拼不出来（没 ffmpeg / 缓存没预热好）才回退逐段播 mp3。 */
   try{
-    /* ★ v2.9.3：把本机选的语音包一起带上（服务器按它挑录音；不给就用服务器端默认） */
-    const j=await api("/api/readout?total="+encodeURIComponent(n)
-                      +"&set="+encodeURIComponent(VOICE_SET));
+    const one="/voice.wav?total="+encodeURIComponent(n);
+    if(await probeAudio(one)){ playOne(one); return; }
+  }catch(e){}
+  try{
+    const j=await api("/api/readout?total="+encodeURIComponent(n));
     const urls=(j.clips||[]).map(c=>c.url).filter(u=>u);
     if(urls.length)playClips(urls);
   }catch(e){/* 读番失败不影响算番 */}
+}
+/* 探一下这个地址能不能出声（HEAD 不一定被支持，所以直接建 Audio 试 load） */
+function probeAudio(url){
+  return new Promise(res=>{
+    let a;
+    try{a=new Audio();}catch(e){return res(false);}
+    const done=(ok)=>{try{a.src="";}catch(e){} res(ok);};
+    const t=setTimeout(()=>done(false),2500);
+    a.oncanplaythrough=()=>{clearTimeout(t);done(true);};
+    a.onerror=()=>{clearTimeout(t);done(false);};
+    try{a.src=q(url);a.load();}catch(e){clearTimeout(t);done(false);}
+  });
+}
+function playOne(url){
+  stopSpeak();
+  try{
+    const a=new Audio(q(url));
+    speakAudio=a;
+    a.onended=()=>{speakAudio=null;};
+    a.onerror=()=>{speakAudio=null;};
+    a.play().catch(()=>{speakAudio=null;});
+  }catch(e){}
 }
 
 /* ---------- 设置弹窗（★ v2.9.4：读番开关 + 语音包；点底栏「设置」打开） ---------- */
@@ -2392,21 +2546,36 @@ function syncFullBtn(){
    量的是 scrollWidth（内容真实宽）而不是 clientWidth（会被 flex 压缩影响）。 */
 
 function blkNeedWidth(box){
-  /* 一块「不换行」的真实宽度：max(各行内容宽) + 左右 padding + 边框 */
+  /* 一块「不换行」的真实宽度：max(各行内容宽) + 左右 padding + 边框。
+     ★ v2.9.63：按钮改成 flex:1 均分后，直接量得到的永远是「当前列宽 ÷ 按钮数」，
+       量什么都是「放得下」。所以先加 .measuring 让按钮回到内容宽（CSS 里有对应
+       规则），量完立刻撤掉。
+     ★ .mod 是 display:contents（没有盒子、量出来是 0×0），所以必须用
+       querySelectorAll 穿透它取按钮，否则 5 个模式键会整组漏掉，
+       模式块的「需要宽度」被严重低估。 */
   if(!box) return 0;
-  const rows = box.querySelectorAll(".btns, .modrow");
+  box.classList.add("measuring");
   let need = 0;
-  rows.forEach(function(r){
-    const cs = getComputedStyle(r);
-    const gap = parseFloat(cs.columnGap) || 0;
-    let w = 0, n = 0;
-    for(const c of r.children){ w += c.getBoundingClientRect().width; n++; }
-    w += gap * Math.max(0, n - 1);
+  box.querySelectorAll(".btns, .modrow").forEach(function(r){
+    const gap = parseFloat(getComputedStyle(r).columnGap) || 0;
+    const btns = r.querySelectorAll("button");     /* 含 .mod 里的（display:contents） */
+    /* ★ v2.9.63 关键修正：布局是 grid「列数=按钮数、每列 1fr」，即同一行内严格等宽。
+       所以真正需要的宽度是「**最宽的那个按钮**的宽度 × 按钮数 + 间距」，
+       不是「各按钮宽度之和」。
+       用「和」会在按钮宽窄不一时低估：360px 屏开关块四个键内容宽 53/68/68/83，
+       和 = 285（判「放得下」），可等分后每键只有 72px，
+       最宽的「☐ 海底捞月」需 83px → 溢出去被裁掉。
+       换成「最宽 × 个数」= 83 × 4 + 间距 = 345，如实判为放不下，
+       才会往 tight / ultra 那几档收紧。 */
+    let maxW = 0;
+    btns.forEach(function(b){ const w = b.getBoundingClientRect().width; if(w > maxW) maxW = w; });
+    const w = maxW * btns.length + gap * Math.max(0, btns.length - 1);
     if(w > need) need = w;
   });
   const bcs = getComputedStyle(box);
   need += (parseFloat(bcs.paddingLeft) || 0) + (parseFloat(bcs.paddingRight) || 0);
   need += (parseFloat(bcs.borderLeftWidth) || 0) + (parseFloat(bcs.borderRightWidth) || 0);
+  box.classList.remove("measuring");
   return Math.ceil(need);
 }
 
@@ -2421,6 +2590,8 @@ function syncBlockCols(){
   g.classList.remove("onecol");
   g.classList.remove("tight");
   g.classList.remove("tight2");
+  g.classList.remove("tight3");
+  g.classList.remove("ultra");
   const w = boxes.map(blkNeedWidth);
   const gcs = getComputedStyle(g);
   const gap = parseFloat(gcs.columnGap) || 0;
@@ -2441,6 +2612,21 @@ function syncBlockCols(){
         g.classList.add("tight2");
         tight = 2;
         need = Math.max.apply(null, boxes.map(blkNeedWidth));
+        /* ★ v2.9.63：留白收到 2px 还差一点点时，先补一档「留白 1px + 间距 1px」
+           （390px 屏就差 11px，掉到收字号太亏，肉眼看不出这档差别）。 */
+        if(need > avail + 1){
+          g.classList.add("tight3");
+          tight = 3;
+          need = Math.max.apply(null, boxes.map(blkNeedWidth));
+          /* ★ v2.9.63：留白全收完仍放不下，才是「文字本身放不下」，
+             这时才收字号（320px 老机型会走到这里）。
+             再放不下就真的物理放不下了，交给 overflow-x 兜底。 */
+          if(need > avail + 1){
+            g.classList.add("ultra");
+            tight = 4;
+            need = Math.max.apply(null, boxes.map(blkNeedWidth));
+          }
+        }
       }
     }
   }
@@ -2510,7 +2696,6 @@ async function refreshBlocks(){
   setLayout(loadLayout(),false);       /* ★ v2.7.8 恢复上次选的布局档位（默认「经典」）；内部会填下拉框 */
   applyBtnSize(loadBtnSize(),false);   /* ★ v2.7.6 恢复上次的按键大小（默认「最小」＝老样子）；内部会填下拉框 */
   loadSpeak();markSpeak();             /* ★ v2.9.0 恢复「读番」开关（默认关） */
-  loadVoicePack();                     /* ★ v2.9.3 恢复「语音包」选择（默认服务器端那套） */
   purgeColOverride();                 /* ★ v2.9.21 清掉老版本的本机列覆盖 */
   buildStatHead();                     /* ★ v2.9.29 列勾选框已撤，只按当前生效列生成表头 */
   /* ★ v2.9.9：统计表用**事件委托**接点击（行是后画的，不能逐个绑） */
@@ -2604,8 +2789,8 @@ def render_web_client(app_name: str = APP_NAME, show=(), speak_default: bool = T
 
     四件事：① 填应用名；② 决定模式行里「接口自测页 / 换口令」两个按钮**显示还是隐藏**（见 WEB_SHOW_ITEMS）；
     ③ ★ v2.9.1 把「默认开启自动读番」写进页面（`SPEAK_DEFAULT`），页面据此决定「🔊 读番」默认开不开；
-    ④ ★ v2.9.3 把**可选语音包**与**服务器端默认那套**写进页面（`VOICE_SETS` / `VOICE_SET`），
-    页面上的「语音：」下拉据此列出可选项 —— 服务器端一改，手机/平板刷新页面就跟着变。
+    ④ ★ v2.9.61 语音包与字间气口**全由服务器端决定**，页面不再有「语音：」下拉；
+    页面读番时调 `/voice.wav` 拿服务器拼好的整段音频，各设备听感完全一致。
     ⑤ ★ v2.9.7 把**统计面板可用列**与**服务器端默认显示哪几列**写进页面
     （`STATS_COL_DEF` / `STATS_COL_DEFAULT`），手机在本页「设置」里改过就以那台设备为准。
     """
@@ -2624,13 +2809,8 @@ def render_web_client(app_name: str = APP_NAME, show=(), speak_default: bool = T
     html = html.replace("__BADGE_DARK_TEXT__", json.dumps(list(BADGE_DARK_TEXT), ensure_ascii=True))
     # ★ v2.9.54：花牌角标的 8 种颜色（唯一真源在 mahjong_core，桌面版直接 import）
     # （花牌角标配色在函数末尾统一处理，见 flower_palette 参数）
-    packs = [str(s["name"]) if isinstance(s, dict) else str(s)
-             for s in (voice_sets or ())]
-    cur = resolve_voice_dir(voice_set, None)
-    cur_name = voice_set_of(cur)
-    html = html.replace("__VOICE_SETS__", json.dumps(packs, ensure_ascii=True))
-    html = html.replace("__VOICE_SET__", json.dumps(cur_name, ensure_ascii=True))
-    html = html.replace("__VOICE_SET_HIDE__", "" if packs else "display:none")
+    # ★ v2.9.61：语音包不再由页面选（下拉已撤），所以这里不再注入 VOICE_SETS/VOICE_SET；
+    #   页面只调 /voice.wav 拿服务器拼好的整句，跟着电脑端设置走。
     # ★ v2.9.7：统计列（全部可选项 + 服务器端默认显示的那几列）
     html = html.replace("__STATS_COL_DEF__", json.dumps(
         [{"k": k, "n": n} for k, n in STATS_COL_ITEMS], ensure_ascii=True))
@@ -3062,9 +3242,6 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/web", "/index.html"):
             return self._send(render_web_client(APP_NAME, getattr(self, "show", ()),
                                                 bool(getattr(self, "speak_default", True)),
-                                                voice_set=getattr(self, "voice_set", ""),
-                                                voice_sets=voice_sets(
-                                                    getattr(self.engine, "base_dir", None)),
                                                 # ★ v2.9.7：统计面板默认显示哪几列
                                                 stats_cols=getattr(
                                                     self, "stats_cols", None),
@@ -3109,6 +3286,34 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "public, max-age=86400")
+            self._cors()
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except Exception:                 # noqa: BLE001
+                pass
+            return
+        # ★ v2.9.61：整句拼好的 WAV（气口由服务器端统一控制，Web 端一次取走）
+        #   放在 /audio/ 之前判断，免得被那条通用规则吃掉
+        if path == "/voice.wav":
+            qs = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            raw = qs.get("total", qs.get("n"))
+            try:
+                total = int(str(raw or "").strip())
+            except Exception:                     # noqa: BLE001
+                return self._fail("缺少或非法的 total（要念的番数），例：/voice.wav?total=106", 400)
+            prefix = qs.get("prefix")
+            with_prefix = True if prefix is None else \
+                str(prefix).lower() not in ("0", "false", "no", "off")
+            data = self.engine.readout_wav(total, with_prefix)
+            if data is None:
+                return self._fail("拼不出整句音频（缺 ffmpeg / 缓存没预热好 / 缺读音），"
+                                  "请回退到 /api/readout 逐段取", 503)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(data)))
+            # 番数 + 气口一起进缓存键：改气口后浏览器不会拿到旧的那段
+            self.send_header("Cache-Control", "no-cache")
             self._cors()
             self.end_headers()
             try:
@@ -3230,6 +3435,7 @@ class ApiServer:
                  verbose: bool = False, anon=None, show=None,
                  base_dir: Optional[str] = None, speak_default: bool = True,
                  voice_set: Optional[str] = None,
+                 voice_gap: Optional[int] = None,
                  stats: Optional["StatsDB"] = None, stats_cols=None,
                  detail_cols=None, wall_cfg=None, flower_badge_palette=None):
         self.host = host
@@ -3248,6 +3454,9 @@ class ApiServer:
         # ★ v2.9.3：服务器端默认用哪一套录音（桌面端「设置 → 通用 → 语音包」传进来；
         #   空＝用默认包；页面上的「语音：」下拉初始值也用它）
         self.voice_set = str(voice_set or "")
+        # ★ v2.9.61：字与字之间的气口（桌面端「设置 → 通用 → 字间气口」传进来；
+        #   Web 端跟着服务器走，手机不需要自己设置，也设不了）
+        self.voice_gap = _gap_of(voice_gap)
         # ★ v2.9.7：Web 统计弹窗默认显示哪几列（桌面端「设置 → 通用 → 统计显示列」传进来；
         #   手机自己在本页「设置」里改过就以那台设备为准，存在 localStorage）
         self.stats_cols = stats_cols_normalize(stats_cols, STATS_COLS_WEB_DEFAULT)
@@ -3258,7 +3467,8 @@ class ApiServer:
         #   改一次所有设备统一生效，手机不需要自己设置）
         self.flower_badge_palette = flower_badge_palette_of(flower_badge_palette)
         self.engine = Engine(rules_path, base_dir=self.base_dir,
-                             speak_default=self.speak_default, voice_set=self.voice_set)
+                             speak_default=self.speak_default, voice_set=self.voice_set,
+                             voice_gap=self.voice_gap)
         # ★ v2.9.6：算番统计库（SQLite / WAL）。
         #   优先用调用方传进来的实例（桌面端与 Web 端共用同一份文件）；
         #   没传则在 base_dir 下新建。落库失败绝不能影响 API 主流程，所以这里兜底。
@@ -3271,9 +3481,49 @@ class ApiServer:
             self.stats = None
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self._handler_cls = None        # ★ v2.9.62：见 set_voice_set
         # ★ v2.9.35：大屏看板网页版的配置快照（配色/分档/描边/最近几手/上墙 IP）。
         #   桌面端改设置后重新传一份进来即可；Web 端只读，不回写。
         self.wall_cfg = dict(wall_cfg or {})
+
+    # ---- 运行期改设置（★ v2.9.62）
+    def set_voice_gap(self, gap) -> int:
+        """改字与字之间的气口（毫秒），立刻对 `/voice.wav` 生效
+
+        ★ 为什么必须专门开一个方法：`ApiServer.voice_gap` 只是启动参数的副本，
+          真正拼音频的是 `Engine.voice_gap`。只改前者不改后者的话，桌面端把气口
+          从 180 改成 0，手机端 `/voice.wav` 仍然吐 130796 字节（180ms 那版）——
+          表现就是「Web 的气口跟电脑端设置的不一样」。
+          （换语音包走 _set_voice_set 会重启服务，所以那条路一直是对的，只有气口漏了。）
+
+        返回夹取后的实际值。服务没在跑也能调（下次启动照用新值）。
+        """
+        v = _gap_of(gap)
+        self.voice_gap = v
+        eng = getattr(self, "engine", None)
+        if eng is not None:
+            eng.voice_gap = v
+        # /voice.wav 每次请求现拼，不需要重启服务
+        return v
+
+    def set_voice_set(self, name) -> str:
+        """换语音包并立刻对 `/voice.wav` 与 `/api/readout` 生效（★ v2.9.62）
+
+        换包会改变 `/audio/` 的默认目录，所以这里同时刷新 Engine 与 Handler 上
+        那份 `voice_set` 快照（Handler 是 start() 时拷的类属性，改类属性即可）。
+        """
+        raw = str(name or "")
+        self.voice_set = raw
+        eng = getattr(self, "engine", None)
+        if eng is not None:
+            eng.voice_set = raw
+        try:
+            cls = getattr(self, "_handler_cls", None)
+            if cls is not None:
+                cls.voice_set = voice_set_of(resolve_voice_dir(raw, self.base_dir))
+        except Exception:       # noqa: BLE001  只是页面下拉默认值，失败无妨
+            pass
+        return raw
 
     # ---- 生命周期
     @property
@@ -3308,6 +3558,7 @@ class ApiServer:
                         # ★ v2.9.3：页面「语音：」下拉的默认项（解析后的真实包名）
                         "voice_set": voice_set_of(
                             resolve_voice_dir(self.voice_set, self.base_dir))})
+        self._handler_cls = handler          # ★ v2.9.62：运行期改设置时要刷它的类属性
         try:
             self._httpd = QuietHTTPServer((self.host, self.port), handler)
         except OSError as exc:
@@ -3378,6 +3629,9 @@ def main(argv=None) -> int:
                          % (VOICE_DIR_NAME, VOICE_SET_DEFAULT,
                             "、".join(voice_set_label(n) for n in voice_set_names())
                             or "（没找到任何语音包）"))
+    ap.add_argument("--voice-gap", "--gap", default=None, metavar="毫秒", dest="voice_gap",
+                    help="字与字之间的气口（毫秒，%d~%d；0＝无气口，默认 %d）"
+                         % (VOICE_GAP_MIN, VOICE_GAP_MAX, VOICE_GAP_DEFAULT))
     ap.add_argument("--verbose", action="store_true", help="打印访问日志")
     args = ap.parse_args(argv)
     if args.anon is None:
@@ -3394,7 +3648,7 @@ def main(argv=None) -> int:
     srv = ApiServer(args.host, args.port, args.token, verbose=args.verbose,
                     anon=anon, show=show, base_dir=args.dir,
                     speak_default=str(args.speak_default) != "0",
-                    voice_set=args.voice_set)
+                    voice_set=args.voice_set, voice_gap=args.voice_gap)
     try:
         url = srv.start()
     except ApiError as exc:

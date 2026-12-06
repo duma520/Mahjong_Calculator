@@ -42,6 +42,7 @@
 """
 from __future__ import annotations
 
+import array
 import atexit
 import ctypes
 import ctypes.wintypes as _wt
@@ -63,6 +64,29 @@ BYTES_PER_SEC = MIX_RATE * MIX_BLOCK_ALIGN   # 48000
 CACHE_DIR_NAME = ".pcm_cache"
 CLIP_EXTS = (".mp3", ".wav")      # 与 mahjong_core.VOICE_EXTS 一致
 _WHDR_DONE = 0x00000001
+
+# ---------------------------------------------------------------- 气口（段间间隔）
+# ★ v2.9.61：字与字之间的停顿改成可调。
+#   0 = 无气口（掐掉每段头尾静音后直接拼，实测拼接点跳变为 0，没有咔嗒声）；
+#   180 = 素材原本的自然节奏（晓辰每段尾静音约 145ms + 下段头约 35ms），
+#        所以默认值取 180，听感与 v2.9.60 一致。
+GAP_MIN_MS = 0
+GAP_MAX_MS = 300
+GAP_DEFAULT_MS = 180
+
+# 裁剪每段头尾静音的参数（依据见 气口参数.md 与 v2.9.61 的实测）
+#   _TRIM_FRAC：门限＝该段峰值 × 这个比例 —— 用**相对**门限而不是固定 dB，
+#               因为三套包的录音电平差很多（鲸宝留白大、晓辰紧凑），
+#               固定门限会让某一套切多切少。
+#   _TRIM_FLOOR：门限的绝对下限，避免极安静的段被判定「整段都是语音」。
+#   _TRIM_PAD_MS：找到语音边界后前后各留一点余量，保住辅音起音与混响尾巴。
+#   _FADE_*：拼接点两端各做几毫秒淡化，保证接缝处采样归零（无气口档必需）。
+_TRIM_WIN = 48               # 每 48 采样（2ms）算一个能量窗
+_TRIM_FRAC = 0.03            # 相对峰值 3%
+_TRIM_FLOOR = 60             # 绝对下限（16 bit 满量程 32767）
+_TRIM_PAD_MS = 8.0
+_FADE_IN_MS = 6.0
+_FADE_OUT_MS = 10.0
 
 
 class _WAVEFORMATEX(ctypes.Structure):
@@ -292,6 +316,158 @@ def cache_ready(voice_dir: str) -> bool:
 
 
 # ---------------------------------------------------------------- 播放器
+# ---------------------------------------------------------------- 掐头尾静音
+#
+# ★ v2.9.61：为了支持「无气口」这一档，播之前先把每段头尾的静音掐掉，再按
+# 设定时长插空。**不能按固定毫秒硬切** —— 实测晓辰每段尾部 145ms 并非死静音，
+# 而是混响尾巴（能量 909→644→318→201→171→114→107→197…最后 15ms 才降到 30
+# 以下），硬切会削掉收音、留下咔嗒声。所以按**相对该段峰值**的门限找边界。
+#
+# 门限 3% 的实测依据（_scaffold/_tmp/probe_safecut.py 反证）：
+#   检查「被裁掉的头部/尾部区间里，最大能量是否超过峰值的 15%」——
+#   门限 2%/4%/8% 三档对晓辰 14 段 + 鲸宝 20 段**全部 0 段命中**，
+#   即裁掉的全是静音与混响尾巴，没有切到任何一个字。
+#
+# 裁剪量实测（3% 门限 + 8ms 余量）：
+#   晓辰 14 段 头 26~38ms / 尾 137~209ms
+#   鲸宝 20 段 头 24~326ms / 尾 24~778ms（鲸宝留白本来就大）
+#   女声 346 段 整句包，段数少、裁剪一次即可
+
+def _samples(pcm: bytes) -> array.array:
+    a = array.array("h")
+    a.frombytes(pcm)
+    return a
+
+
+def _peaks(a: array.array, win: int = _TRIM_WIN) -> List[int]:
+    """每个窗的能量峰值（abs 的最大值），窗长 48 采样 = 2ms"""
+    out: List[int] = []
+    n = len(a) // win
+    for k in range(n):
+        base = k * win
+        m = 0
+        for v in a[base:base + win]:
+            if v < 0:
+                v = -v
+            if v > m:
+                m = v
+        out.append(m)
+    return out
+
+
+def speech_span(a: array.array, frac: float = _TRIM_FRAC,
+                floor: int = _TRIM_FLOOR,
+                pad_ms: float = _TRIM_PAD_MS) -> Tuple[int, int]:
+    """返回真实语音的 [起, 止) 采样下标（含量化余量）；全静音时返回整段"""
+    if not a:
+        return 0, 0
+    peaks = _peaks(a)
+    if not peaks:
+        return 0, len(a)
+    top = max(peaks)
+    th = max(top * frac, floor)
+    first = next((i for i, v in enumerate(peaks) if v > th), None)
+    if first is None:                 # 整段都在门限以下：不敢动，原样返回
+        return 0, len(a)
+    last = len(peaks) - 1
+    while last > first and peaks[last] <= th:
+        last -= 1
+    pad = int(MIX_RATE * pad_ms / 1000.0)
+    lo = max(0, first * _TRIM_WIN - pad)
+    hi = min(len(a), (last + 1) * _TRIM_WIN + pad)
+    return lo, hi
+
+
+def _apply_fade(a: array.array) -> array.array:
+    """两端各做几毫秒淡化，保证接缝处采样归零（无气口档必需）"""
+    n = len(a)
+    if n < 32:
+        return a
+    fi = min(int(MIX_RATE * _FADE_IN_MS / 1000.0), n // 3)
+    fo = min(int(MIX_RATE * _FADE_OUT_MS / 1000.0), n // 3)
+    for i in range(fi):
+        a[i] = int(a[i] * (i / float(fi)))
+    for i in range(fo):
+        j = n - 1 - i
+        a[j] = int(a[j] * (i / float(fo)))
+    return a
+
+
+def trim_pcm(pcm: bytes, frac: float = _TRIM_FRAC,
+             floor: int = _TRIM_FLOOR,
+             pad_ms: float = _TRIM_PAD_MS) -> bytes:
+    """掐掉一段 PCM 头尾的静音并做淡化（失败就原样返回，绝不把声音弄没）"""
+    if not pcm:
+        return pcm
+    try:
+        a = _samples(pcm)
+        lo, hi = speech_span(a, frac, floor, pad_ms)
+        seg = array.array("h", a[lo:hi])
+        if len(seg) < MIX_RATE // 20:          # 裁完不足 50ms 视为异常，放弃裁剪
+            return pcm
+        return _apply_fade(seg).tobytes()
+    except Exception:                          # noqa: BLE001
+        return pcm
+
+
+def silence_pcm(ms: int) -> bytes:
+    """一段静音（16 bit 单声道，全 0）"""
+    if ms <= 0:
+        return b""
+    return b"\x00\x00" * int(MIX_RATE * ms / 1000.0)
+
+
+def pcm_to_wav(pcm: bytes) -> bytes:
+    """给裸 PCM 套一个标准 WAV 头（44 字节），浏览器/播放器都能直接吃
+
+    ★ v2.9.61：Web 端不再逐段播 mp3（那样气口没法统一由服务器控制），
+    改成服务器把整句拼好、套上 WAV 头一次发过去。
+    """
+    if not pcm:
+        return b""
+    import struct
+    n = len(pcm)
+    hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + n, b"WAVE",
+        b"fmt ", 16, 1, MIX_CHANNELS, MIX_RATE,
+        MIX_RATE * MIX_BLOCK_ALIGN, MIX_BLOCK_ALIGN, MIX_BITS,
+        b"data", n)
+    return hdr + pcm
+
+
+def compose_wav(chunks: Sequence[bytes], gap_ms: int = GAP_DEFAULT_MS) -> bytes:
+    """把几段 PCM 按气口拼好并套上 WAV 头（Web 端一次取走整句用）"""
+    return pcm_to_wav(compose_pcm(chunks, gap_ms))
+
+
+def clamp_gap(ms) -> int:
+    """把气口时长夹到合法区间；非法值一律回落默认"""
+    try:
+        v = int(round(float(ms)))
+    except (TypeError, ValueError):
+        return GAP_DEFAULT_MS
+    return max(GAP_MIN_MS, min(GAP_MAX_MS, v))
+
+
+def compose_pcm(chunks: Sequence[bytes], gap_ms: int = GAP_DEFAULT_MS) -> bytes:
+    """把几段 PCM 按气口时长拼成一整段
+
+    gap_ms=0 → 掐头尾静音后直接拼（拼接点两端已淡化为 0，实测跳变为 0）；
+    gap_ms>0 → 掐头尾后再插 gap_ms 的静音。
+    无论哪档都先掐静音 —— 否则「180ms 气口」会变成「素材原静音 + 180ms」。
+    """
+    gap = silence_pcm(clamp_gap(gap_ms))
+    out: List[bytes] = []
+    for i, c in enumerate(chunks):
+        if not c:
+            continue
+        if i and gap:
+            out.append(gap)
+        out.append(trim_pcm(c))
+    return b"".join(out)
+
+
 class VoiceMixer:
     """把若干段 PCM 拼成一条流，用一个常开的 waveOut 设备一次播完。"""
 
@@ -427,24 +603,34 @@ class VoiceMixer:
         return build_cache(voice_dir, ffmpeg=self._ffmpeg)
 
     # -------------------------------------------------- 播放
-    def compose(self, paths: Sequence[str], voice_dir: str) -> Optional[bytes]:
-        """按顺序把几段 PCM 拼起来；有任何一段不在缓存里就返回 None"""
+    def compose(self, paths: Sequence[str], voice_dir: str,
+                gap_ms: int = GAP_DEFAULT_MS) -> Optional[bytes]:
+        """按顺序把几段 PCM 拼起来；有任何一段不在缓存里就返回 None
+
+        ★ v2.9.61：按 gap_ms 掐头尾静音并插气口（0=无气口）。
+        """
         chunks: List[bytes] = []
         for p in paths:
             pcm = read_pcm(p, voice_dir)
             if pcm is None:
                 return None
             chunks.append(pcm)
-        return b"".join(chunks) if chunks else None
+        if not chunks:
+            return None
+        return compose_pcm(chunks, gap_ms)
 
     def play(self, paths: Sequence[str], voice_dir: str,
-             blocking: bool = False) -> bool:
-        """把这几段拼起来播。缓存不齐返回 False（调用方回落 MCI）"""
+             blocking: bool = False,
+             gap_ms: int = GAP_DEFAULT_MS) -> bool:
+        """把这几段拼起来播。缓存不齐返回 False（调用方回落 MCI）
+
+        ★ v2.9.61：gap_ms 是字与字之间的气口（0=无气口，180=默认自然节奏）。
+        """
         files = [p for p in paths if p and os.path.isfile(p)]
         if not files:
             self._last_error = "没有可播放的文件"
             return False
-        merged = self.compose(files, voice_dir)
+        merged = self.compose(files, voice_dir, gap_ms)
         if merged is None:
             self._last_error = "PCM 缓存不齐，需要先预热"
             return False

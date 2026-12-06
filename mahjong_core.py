@@ -46,7 +46,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 #   偏偏不报自己是哪个版本 —— 用户拿 exe 来问「我这是不是最新的」，答不上来。
 #   这个常量只描述「引擎这一层的版本」，与主程序 __version__ 保持一致；
 #   主程序那边有 __version__，引擎这边没有，所以单独立一个。
-APP_VERSION = "2.9.60"
+APP_VERSION = "2.9.63"
 
 # ---------------------------------------------------------------- 牌编码
 
@@ -2351,8 +2351,20 @@ def readout_paths(total: int, base_dir: Optional[str] = None, prefix: bool = Tru
     return [c["path"] for c in clips]
 
 
+def _gap_value(value) -> int:
+    """把气口时长收拾成合法整数（★ v2.9.61）
+
+    0 是合法值（＝无气口），所以**不能写 `value or 默认值`**。
+    混音模块不在（非 Windows / 没装）时退回 180。
+    """
+    if _MIX is None:
+        return 180
+    return _MIX.clamp_gap(value)
+
+
 def readout_info(total: int, base_dir: Optional[str] = None, prefix: bool = True,
-                 voice_set: Optional[str] = None) -> Dict[str, object]:
+                 voice_set: Optional[str] = None,
+                 gap_ms: Optional[int] = None) -> Dict[str, object]:
     """「合计 N 番」怎么念：中文读法 + 每段音频（给别的程序用，**不用复制音频文件**）
 
     返回 {"ok","total","text","words","voice_set","dir","clips":[{"word","file","path"}],
@@ -2365,7 +2377,8 @@ def readout_info(total: int, base_dir: Optional[str] = None, prefix: bool = True
         words = fan_readout_words(total, prefix=prefix)
     except ValueError as exc:
         return {"ok": False, "total": int(total), "text": "", "words": [],
-                "voice_set": "", "dir": "", "clips": [], "missing": [], "error": str(exc)}
+                "voice_set": "", "dir": "", "clips": [], "missing": [],
+                "gap_ms": _gap_value(gap_ms), "error": str(exc)}
     voice_dir = resolve_voice_dir(voice_set, base_dir)
     set_name = voice_set_of(voice_dir)
     phrase = _voice_phrase_file(total, voice_dir)     # ★ v2.9.13 整句语音包优先
@@ -2384,6 +2397,8 @@ def readout_info(total: int, base_dir: Optional[str] = None, prefix: bool = True
         err = ""
     return {"ok": not err, "total": int(total), "text": "".join(words), "words": words,
             "voice_set": set_name, "dir": voice_dir or "", "clips": clips,
+            # ★ v2.9.61：这一句该用什么气口（0＝无气口）—— 调用方自己放音时照它拼
+            "gap_ms": _gap_value(gap_ms),
             "missing": missing, "error": err}
 
 
@@ -2418,13 +2433,16 @@ class VoicePlayer:
             return 1
 
     def play(self, paths: Sequence[str], blocking: bool = False,
-             voice_dir: Optional[str] = None) -> bool:
+             voice_dir: Optional[str] = None,
+             gap_ms: Optional[int] = None) -> bool:
         """依次播放这些音频文件；返回「是否真的开始放了」
 
-        ★ v2.9.60：优先走 `mahjong_voice_mix` 的单流混音播放（段间间隔＝素材
-        自带的约 180 ms）。缓存没预热好、或 waveOut 用不了 → 自动回落到老的
-        MCI 逐段播放（那条路每段要白等数秒，只在兜底时用）。
-        `voice_dir` 给了才知道 PCM 缓存在哪；不给就只用 MCI。
+        ★ v2.9.60：优先走 `mahjong_voice_mix` 的单流混音播放。缓存没预热好、
+        或 waveOut 用不了 → 自动回落到老的 MCI 逐段播放（那条路每段要白等数秒，
+        只在兜底时用）。`voice_dir` 给了才知道 PCM 缓存在哪；不给就只用 MCI。
+
+        ★ v2.9.61：`gap_ms` 是字与字之间的气口（0＝无气口，None＝用默认值）。
+        只有混音那条路支持调气口 —— MCI 兜底路径按素材原样逐段播，改不了。
         """
         files = [p for p in paths if p and os.path.exists(p)]
         if not files or _WINMM is None:
@@ -2432,7 +2450,8 @@ class VoicePlayer:
         if voice_dir and _MIX is not None and _MIX.mix_available():
             try:
                 mx = _MIX.default_mixer()
-                if mx.play(files, voice_dir, blocking=blocking):
+                kw = {} if gap_ms is None else {"gap_ms": _MIX.clamp_gap(gap_ms)}
+                if mx.play(files, voice_dir, blocking=blocking, **kw):
                     return True
             except Exception:       # noqa: BLE001
                 pass                    # 混音这条路出任何问题都退回 MCI，绝不留哑音
@@ -2508,16 +2527,23 @@ def default_player() -> VoicePlayer:
 
 def speak_total(total: int, base_dir: Optional[str] = None, prefix: bool = True,
                 blocking: bool = False, player: Optional[VoicePlayer] = None,
-                voice_set: Optional[str] = None) -> Dict[str, object]:
-    """念「合计 N 番」：返回 readout_info 的结果，另加 `played` 表示是否真的开始放了"""
-    info = readout_info(total, base_dir=base_dir, prefix=prefix, voice_set=voice_set)
+                voice_set: Optional[str] = None,
+                gap_ms: Optional[int] = None) -> Dict[str, object]:
+    """念「合计 N 番」：返回 readout_info 的结果，另加 `played` 表示是否真的开始放了
+
+    ★ v2.9.61：`gap_ms`＝字与字之间的气口（0＝无气口，None＝默认 180ms）。
+    """
+    info = readout_info(total, base_dir=base_dir, prefix=prefix, voice_set=voice_set,
+                        gap_ms=gap_ms)
     info["played"] = False
     if info.get("ok"):
         pl = player if player is not None else default_player()
         # ★ v2.9.60：把语音包目录一起传进去，混音播放才知道 PCM 缓存在哪
+        # ★ v2.9.61：气口时长一起传下去
         info["played"] = pl.play([c["path"] for c in info["clips"]],  # type: ignore[index]
                                  blocking=blocking,
-                                 voice_dir=str(info.get("dir") or "") or None)
+                                 voice_dir=str(info.get("dir") or "") or None,
+                                 gap_ms=gap_ms)
     return info
 
 
@@ -2642,7 +2668,7 @@ def _cli_parse_melds(items: Sequence[str]) -> List[Meld]:
 
 
 def score_hand(hand, win=None, melds=None, readout=False, speak=False,
-               base_dir=None, voice_set=None, **opts) -> Dict[str, object]:
+               base_dir=None, voice_set=None, voice_gap=None, **opts) -> Dict[str, object]:
     """一行算番（给 import 用；返回 JSON 友好的 dict）
 
         hand  : 整手牌（含和张），字符串或列表；"W1 W2 ..." / "123m" / ["W1", ...]
@@ -2665,11 +2691,12 @@ def score_hand(hand, win=None, melds=None, readout=False, speak=False,
     if isinstance(melds, str):
         melds = _cli_parse_melds(re.split(r"[\s,;]+", melds.strip())) if melds.strip() else []
     return score_codes(list(hand or []), win=win, melds=melds, readout=readout,
-                       speak=speak, base_dir=base_dir, voice_set=voice_set, **opts)
+                       speak=speak, base_dir=base_dir, voice_set=voice_set,
+                       voice_gap=voice_gap, **opts)
 
 
 def score_codes(codes: Sequence[str], win=None, melds=None, readout=False, speak=False,
-                base_dir=None, voice_set=None, **opts) -> Dict[str, object]:
+                base_dir=None, voice_set=None, voice_gap=None, **opts) -> Dict[str, object]:
     """与 `score_hand` 相同，但输入已经是牌代码列表"""
     calc = MahjongFanCalculator()
     ids = [tile_of(c) for c in codes]
@@ -2699,10 +2726,12 @@ def score_codes(codes: Sequence[str], win=None, melds=None, readout=False, speak
     out = _score_to_dict(s)
     if readout or speak:
         # ★ v2.9.0：总番念法（合计 N 番）；speak 时顺手念出来
-        out["readout"] = (speak_total(s.total, base_dir=base_dir, blocking=True,
-                                      voice_set=voice_set) if speak
-                          else readout_info(s.total, base_dir=base_dir,
-                                            voice_set=voice_set))
+        if speak:
+            out["readout"] = speak_total(s.total, base_dir=base_dir, blocking=True,
+                                         voice_set=voice_set, gap_ms=voice_gap)
+        else:
+            out["readout"] = readout_info(s.total, base_dir=base_dir,
+                                          voice_set=voice_set, gap_ms=voice_gap)
     return out
 
 
