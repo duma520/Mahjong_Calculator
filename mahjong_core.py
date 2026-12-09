@@ -46,7 +46,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 #   偏偏不报自己是哪个版本 —— 用户拿 exe 来问「我这是不是最新的」，答不上来。
 #   这个常量只描述「引擎这一层的版本」，与主程序 __version__ 保持一致；
 #   主程序那边有 __version__，引擎这边没有，所以单独立一个。
-APP_VERSION = "2.9.63"
+APP_VERSION = "2.9.64"
 
 # ---------------------------------------------------------------- 牌编码
 
@@ -1561,13 +1561,21 @@ def collect_fans(ctx: Ctx) -> Dict[str, int]:
         put("三色三同顺", 8)
     if fan_san_se_san_jie_gao(ctx):
         put("三色三节高", 8)
-    if o.last_draw:
+    # ★ v2.9.64：四个「按场景命名」的 8 番番种都要校验前提，不能只凭勾选就出分。
+    #   规则原文（《国标麻将竞赛规则》）：
+    #   · 妙手回春＝「自摸牌墙上的最后一张牌和牌」   → 必须自摸
+    #   · 海底捞月＝「和打出的最后一张牌」           → 必须点和（不能自摸）
+    #   · 抢杠和  ＝「和别人自抓开明杠的牌」         → 必须点和（不能自摸）
+    #   · 杠上开花＝「开杠抓进的牌成和牌」           → 必须自摸，且手上至少有 1 个杠
+    #   注：和绝张不限荣和（点和/自摸都算），这里不做限制；全求人已在
+    #   fan_quan_qiu_ren 内部带了 not tsumo 校验。
+    if o.last_draw and o.tsumo:
         put("妙手回春", 8)
-    if o.last_discard:
+    if o.last_discard and not o.tsumo:
         put("海底捞月", 8)
-    if o.kong_bloom:
+    if o.kong_bloom and o.tsumo and ctx.kong_count >= 1:
         put("杠上开花", 8)
-    if o.rob_kong:
+    if o.rob_kong and not o.tsumo:
         put("抢杠和", 8)
 
     # ---------- 6 番 ----------
