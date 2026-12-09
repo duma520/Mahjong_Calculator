@@ -13,6 +13,10 @@
 # —— 构建产物与打包目录 ——
 build_output/
 Mahjong_Calculator/
+# ★ v2.9.64 教训：发版时用 _pkg/ 组装 Release 资产（编译产物 + README + 迭代记录 …），
+#   这个目录是「打包暂存区」，绝不能入库 —— 曾经 git add -A 把 813 个文件（含 380 个
+#   mp3/pcm、43 张 png）一起提交了，.git 一夜涨到 49MB。已加忽略，别再漏。
+_pkg/
 *.7z
 *.exe
 *.pyz
